@@ -31,6 +31,11 @@ class TurboActivity {
   #visit: { signal: AbortSignal | null } | null = null;
   /** Of the request that the next `turbo:visit` is about. */
   #visitSignal: AbortSignal | null = null;
+  /**
+   * The requests yet to be answered, with what they are for. Turbo dispatches the events of
+   * an element that has left the page on `<html>`, like those of a page visit.
+   */
+  readonly #requests = new Map<AbortSignal, EventTarget | null>();
   /** The requests of the form submissions under way. */
   readonly #submissions = new Set<AbortSignal>();
   /** HTML that forms have been answered with and that is yet to be rendered. */
@@ -49,14 +54,28 @@ class TurboActivity {
 
     on("turbo:before-fetch-request", ({ target, detail }) => {
       const signal = detail.fetchOptions.signal!;
+      this.#requested(signal, target, detail);
       if (target instanceof HTMLFormElement) this.#submitting(target, signal);
       else if (isFrame(target)) this.#frameLoading(target, signal);
-      else if (target === document.documentElement) this.#visitSignal = signal;
+      else if (target === document.documentElement) {
+        this.#visitSignal = signal;
+        // The `turbo:visit` of a visit comes before any microtask, so this is of an element.
+        afterDispatch(() => {
+          if (this.#visitSignal === signal) this.#visitSignal = null;
+        });
+      }
     });
     on("turbo:before-fetch-response", (event) => {
       const { target, detail } = event;
       this.#responses.set(detail.fetchResponse, event);
-      const end = target === document.documentElement ? this.#visitEnd() : this.#frameEnd(target);
+      const isOnRoot = target === document.documentElement;
+      if (isOnRoot && !this.#isOfVisit()) {
+        // It may be all that is heard of the visit, but a refresh now could cancel it.
+        if (this.#visit?.signal) endLater(this.#visitEnd(), LOAD_PATIENCE);
+        return;
+      }
+      this.#answeredFor(isOnRoot ? this.#visit!.signal! : this.#requestFor(target));
+      const end = isOnRoot ? this.#visitEnd() : this.#frameEnd(target);
       // Turbo stops without an event when the body breaks off, or rendering it fails.
       detail.fetchResponse.responseHTML.then(() => {
         // Turbo leaves anything else to the browser; see `turbo:reload`.
@@ -66,8 +85,10 @@ class TurboActivity {
       afterDispatch(() => event.defaultPrevented && end());
     });
     on("turbo:fetch-request-error", (event) => {
+      const { signal } = event.detail.request.fetchOptions;
+      this.#answeredFor(signal);
       this.#frameEnd(event.target)();
-      if (event.target !== document.documentElement) return;
+      if (!signal || signal !== this.#visit?.signal) return;
       const end = this.#visitEnd();
       // Or else Turbo has the browser load the page.
       afterDispatch(() => event.defaultPrevented && end());
@@ -97,10 +118,17 @@ class TurboActivity {
     });
     on("turbo:load", () => this.#visitEnd()());
 
+    // For a form that was gone before its request, as after a confirmation.
+    on("turbo:submit-start", ({ detail: { formSubmission } }) => {
+      const signal = formSubmission.fetchRequest.fetchOptions.signal!;
+      if (!signal.aborted) this.#submitting(formSubmission.formElement, signal);
+    });
     on("turbo:submit-end", ({ detail }) => {
       const { success, fetchResponse, formSubmission } = detail;
+      const signal = formSubmission.fetchRequest.fetchOptions.signal!;
+      this.#answeredFor(signal);
       // Not one that was canceled, which has ended already.
-      if (!this.#submissions.delete(formSubmission.fetchRequest.fetchOptions.signal!)) return;
+      if (!this.#submissions.delete(signal)) return;
       // Turbo gives no `success` for a response that it rejects.
       const isRendered =
         success !== undefined &&
@@ -169,6 +197,38 @@ class TurboActivity {
       this.#visit = null;
       this.#changed();
     };
+  }
+
+  #requested(signal: AbortSignal, target: EventTarget | null, detail: object): void {
+    this.#requests.set(signal, target);
+    const end = () => this.#answeredFor(signal);
+    // Nothing tells of the answer to a link that is gone. A form has `turbo:submit-end`.
+    if (!(target instanceof HTMLFormElement)) endLater(end, LOAD_PATIENCE);
+    afterDispatch(() => {
+      // Turbo passes on an answer that it has prefetched even when the request is canceled.
+      if (!("fetchRequest" in detail)) signal.addEventListener("abort", end);
+    });
+  }
+
+  #answeredFor(signal: AbortSignal | null | undefined): void {
+    if (signal) this.#requests.delete(signal);
+  }
+
+  #requestFor(target: EventTarget | null): AbortSignal | undefined {
+    for (const [signal, other] of this.#requests) if (other === target) return signal;
+    return undefined;
+  }
+
+  /** Whether a response on `<html>` can only be the visit's, as Turbo does not say whose it is. */
+  #isOfVisit(): boolean {
+    const own = this.#visit?.signal;
+    if (!own || !this.#requests.has(own)) return false;
+    for (const [signal, target] of this.#requests) {
+      const isOnRoot =
+        target === document.documentElement || !(target instanceof Node && target.isConnected);
+      if (signal !== own && isOnRoot) return false;
+    }
+    return true;
   }
 
   #submitted(event: SubmitEvent): void {

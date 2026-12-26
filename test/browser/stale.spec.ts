@@ -23,6 +23,8 @@ declare global {
     submitted: boolean[];
     /** Confirms a form, or sends what answers it. */
     answer(): void;
+    /** Whether Turbo has had a response. */
+    answered: boolean;
     /** Elements that a refresh has to keep. */
     kept: Element[];
   }
@@ -243,6 +245,47 @@ test("a stale list does not keep the reader from leaving", async ({ page }) => {
   // Nor does the list, which is gone, refresh the page that has come instead.
   expect(requests).toEqual(["/other"]);
 });
+
+/** What asks for `/submit`, which is answered with a stream, and can leave the page before that. */
+const leavers: Record<string, (page: Page) => Promise<void>> = {
+  "a form": (page) => submitForm(page, "/submit", { framed: true }),
+  "a link that Turbo prefetches": (page) =>
+    page.evaluate(() => {
+      const link = document.createElement("a");
+      link.href = "/submit";
+      const parent = document.createElement("div");
+      parent.id = "side";
+      parent.append(link);
+      document.body.append(parent);
+      link.dispatchEvent(new MouseEvent("mouseenter"));
+    }),
+};
+for (const [name, ask] of Object.entries(leavers)) {
+  test(`the answer to ${name} that is gone does not end a visit`, async ({ page }) => {
+    const fixture = await openList(page);
+    await watch(page);
+    const requests = refreshRequests(page);
+    const answer = await holdNext(page, "/submit");
+    await ask(page);
+    await answer.held;
+    const visit = await holdNext(page, "/other");
+    await page.evaluate(() => {
+      document.querySelector("#side")!.remove();
+      window.Turbo.visit("/other");
+    });
+    await visit.held;
+    await goStale(page, fixture);
+    await page.evaluate(() => {
+      window.answered = false;
+      document.addEventListener("turbo:before-fetch-response", () => (window.answered = true));
+    });
+    answer.release();
+    await expect.poll(() => page.evaluate(() => window.answered)).toBe(true);
+    visit.release();
+    await expect(page.getByRole("link", { name: "Back to the list" })).toBeVisible();
+    expect(requests).toEqual(["/other"]);
+  });
+}
 
 test("a stale list does not abort a form submission", async ({ page }) => {
   const fixture = await openList(page);
@@ -507,6 +550,16 @@ const quietEndings: Record<string, (page: Page) => Promise<void>> = {
     page.once("dialog", (dialog) => dialog.dismiss());
     await submitForm(page, "/submit", { confirm: "Sure?" });
   },
+  "a form that is gone when the reader confirms it": async (page) => {
+    await page.evaluate(() => {
+      window.Turbo.config.forms.confirm = (_message, form) => {
+        form.remove();
+        return Promise.resolve(true);
+      };
+    });
+    await submitForm(page, "/submit", { confirm: "Sure?", framed: true });
+    await expect.poll(() => page.evaluate(() => window.submitted)).toEqual([true]);
+  },
   "a visit that a declined form has canceled": async (page) => {
     const { held } = await holdNext(page, "/other");
     await page.evaluate(() => window.Turbo.visit("/other"));
@@ -672,6 +725,25 @@ test("a stale list is refreshed after a visit that is a download", async ({ page
   const downloaded = page.waitForEvent("download");
   await page.evaluate(() => window.Turbo.visit("/export"));
   await downloaded;
+  const version = await goStale(page, fixture);
+  await page.clock.fastForward(LOAD_PATIENCE);
+  await expect(fixture.list).toHaveAttribute("version", version);
+});
+
+test("a stale list is refreshed when it is unclear whose answer has come", async ({ page }) => {
+  await page.clock.install();
+  const fixture = await openList(page);
+  await watch(page);
+  const { held } = await holdNext(page, "/submit");
+  await leavers["a link that Turbo prefetches"]!(page);
+  await page.clock.fastForward(1000);
+  await held;
+  const answered = page.waitForResponse((response) => response.url().endsWith("/submit?visit=1"));
+  await page.evaluate(() => {
+    document.querySelector("#side")!.remove();
+    window.Turbo.visit("/submit?visit=1", { acceptsStreamResponse: true });
+  });
+  await answered;
   const version = await goStale(page, fixture);
   await page.clock.fastForward(LOAD_PATIENCE);
   await expect(fixture.list).toHaveAttribute("version", version);
