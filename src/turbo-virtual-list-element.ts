@@ -20,8 +20,11 @@ const OVERSCAN = 5;
 const DEFAULT_PIN = ":focus-within, [data-turbo-virtual-pin]";
 
 /**
- * `<turbo-virtual-list>`: windows the rows of a server-rendered list. Only rows
- * near the viewport are in the DOM; the rest are fetched in pages from `src`.
+ * `<turbo-virtual-list>`: windows the rows of a server-rendered list, and keeps the
+ * reader's place when Turbo refreshes it by morphing. Only rows near the viewport are in
+ * the DOM; the rest are fetched in pages. The attributes `src`, `keys` and `version` are
+ * required; `page-size`, `estimate`, `anchor`, `scroller`, `pin` and `announce-position`
+ * are optional.
  *
  * With the boolean attribute `announce-position`, off by default, rows get
  * `aria-setsize` and `aria-posinset`, and placeholders `aria-hidden="true"`. A change

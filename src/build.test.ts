@@ -34,10 +34,12 @@ test("the module build keeps virtual-core external", async () => {
 
 test("the types cover the element and its page source", async () => {
   const types = await read("index.d.ts");
-  const exported = [...types.matchAll(/export (?:type )?\{([^}]*)\}/g)]
+  const lists = /export (?:type )?\{([^}]*)\}/g;
+  const exported = [...types.matchAll(lists)]
     .flatMap(([, names]) => names!.split(","))
     .map((name) => name.trim());
   expect(exported.toSorted()).toEqual([
+    "HttpPageSource",
     "LoadErrorDetail",
     "Page",
     "PageRow",
@@ -48,4 +50,6 @@ test("the types cover the element and its page source", async () => {
     "StaleDetail",
     "TurboVirtualListElement",
   ]);
+  // Such as `export *` or an exported declaration.
+  expect(types.replaceAll(lists, "")).not.toMatch(/\bexport\b/);
 });

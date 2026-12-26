@@ -53,12 +53,14 @@ export class KeyList {
    * Returns a new list with `key` at `index`, clamped to the bounds of the list.
    * The key must not already be in the list.
    */
+  // For the stream support planned next; no caller yet.
   insert(key: string, index: number): KeyList {
     const clamped = Math.max(0, Math.min(index, this.size));
     return new KeyList(this.keys.toSpliced(clamped, 0, key));
   }
 
   /** Returns a new list without `key`, or this list when the key is absent. */
+  // For the stream support planned next; no caller yet.
   remove(key: string): KeyList {
     if (!this.has(key)) return this;
     return new KeyList(this.keys.toSpliced(this.indexOf(key), 1));

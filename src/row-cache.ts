@@ -1,6 +1,7 @@
 interface Entry {
   html: string;
   stale: boolean;
+  /** For the stream support planned next; nothing sets it yet. */
   dirty: boolean;
 }
 
@@ -46,12 +47,14 @@ export class RowCache {
   }
 
   /** Records that the DOM of a mounted row no longer matches its HTML. */
+  // For the stream support planned next; no caller yet.
   markDirty(key: string): void {
     const entry = this.#entries.get(key);
     if (entry) entry.dirty = true;
   }
 
   /** Call when a row leaves the DOM. Drops its HTML if it was dirty. */
+  // For the stream support planned next; does nothing until `markDirty` has a caller.
   evicted(key: string): void {
     if (this.#entries.get(key)?.dirty) this.#entries.delete(key);
   }
