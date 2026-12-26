@@ -253,7 +253,10 @@ export class TurboVirtualListElement extends HTMLElement {
     });
     const disconnectTurbo = connectTurbo(this, list, {
       refreshStarting: () => this.#refreshStarting(),
-      refreshRows: (html) => this.#refresh.receive(html),
+      refreshList: (next) => {
+        renderer.adoptAttributes(next);
+        this.#refresh.receive([...next.children].map((row) => row.outerHTML));
+      },
       idle: () => {
         // A reveal may be waiting for a refresh that has not helped.
         if (staleList.turboIdle(pages.isStale)) this.#render();

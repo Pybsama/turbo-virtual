@@ -5,8 +5,8 @@ import { pageTurbo, turboActivity } from "./turbo-activity.ts";
 export interface TurboCallbacks {
   /** A refresh has begun; the DOM is still as the reader sees it. May be called more than once per refresh. */
   refreshStarting(): void;
-  /** Rows the server sent for the list in this refresh, as HTML. */
-  refreshRows(html: string[]): void;
+  /** The list element the server sent in this refresh, with its rows. */
+  refreshList(next: Element): void;
   /** Turbo has ended something, and nothing is left that a refresh would get in the way of. */
   idle(): void;
 }
@@ -35,7 +35,7 @@ export function connectTurbo(
       callbacks.refreshStarting();
       if (target === host) return;
       event.preventDefault();
-      callbacks.refreshRows([...newElement.children].map((row) => row.outerHTML));
+      callbacks.refreshList(newElement);
     },
     { signal },
   );

@@ -136,6 +136,8 @@ The reader's place is kept when Turbo morphs. For page refreshes, add this to th
 
 For a list in a frame, add `refresh="morph"` to the `turbo-frame`.
 
+The list element, the child with `data-turbo-virtual-list`, takes over the attributes that the server sends, such as `class`. Attributes that only a script has added to it are removed, as in any morph, but without a `turbo:before-morph-attribute` event to prevent that.
+
 ## Methods and properties
 
 | Member                  | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |

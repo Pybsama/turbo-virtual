@@ -23,6 +23,10 @@ const PLACEHOLDER = "data-turbo-virtual-placeholder";
 // Marks the ARIA attributes as ours, so that the server's own are left alone.
 const ANNOUNCED = "data-turbo-virtual-announced";
 
+// Styles of the list that are ours; the rest of its attributes are the server's.
+const PADDING = ["padding-top", "padding-bottom", "min-height"];
+const LAYOUT = ["box-sizing", ...PADDING];
+
 const placeholderKeys = new WeakMap<Element, string>();
 
 /** The key of a mounted row or placeholder. */
@@ -147,10 +151,22 @@ export class Renderer {
         found = true;
       }
     }
-    for (const property of ["padding-top", "padding-bottom", "min-height"]) {
-      this.#list.style.removeProperty(property);
-    }
+    for (const property of PADDING) this.#list.style.removeProperty(property);
     return found;
+  }
+
+  /** Gives the list the attributes of `next`, the server's new one, but keeps our layout. */
+  adoptAttributes(next: Element): void {
+    const list = this.#list;
+    const layout = LAYOUT.map((name) => [name, list.style.getPropertyValue(name)] as const);
+    for (const name of list.getAttributeNames()) {
+      if (!next.hasAttribute(name)) list.removeAttribute(name);
+    }
+    for (const name of next.getAttributeNames()) {
+      const value = next.getAttribute(name)!;
+      if (list.getAttribute(name) !== value) list.setAttribute(name, value);
+    }
+    for (const [name, value] of layout) if (value) list.style.setProperty(name, value);
   }
 
   #announce(row: Element, index: number, size: number): void {

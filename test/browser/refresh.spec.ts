@@ -467,6 +467,50 @@ test("a refresh leaves the browser's scroll anchoring off", async ({ page }) => 
   await expect.poll(() => fixture.list.evaluate((host) => host.style.overflowAnchor)).toBe("none");
 });
 
+for (const mode of ["frame", "page"] as const) {
+  test(`the list element takes over its new attributes (${mode})`, async ({ page }) => {
+    const fixture = await setUp(page, { mode });
+    const rows = page.locator("#rows");
+    let attributes = "";
+    await page.route(
+      (url) => url.pathname === (mode === "frame" ? "/frame" : "/"),
+      async (route) => {
+        const response = await route.fetch();
+        const body = (await response.text()).replace(' role="list"', attributes);
+        await route.fulfill({ response, body });
+      },
+    );
+    const layout = () =>
+      rows.evaluate(({ style }) => ({
+        boxSizing: style.boxSizing,
+        isPadded: parseFloat(style.paddingTop) > 0 && parseFloat(style.paddingBottom) > 0,
+        isReserved: parseFloat(style.minHeight) > 0,
+      }));
+    const ours = { boxSizing: "border-box", isPadded: true, isReserved: true };
+    expect(await layout()).toEqual(ours);
+
+    attributes = ' role="group" class="wide" aria-label="Cards" style="color: red"';
+    await refreshRows(page, fixture);
+    await expect(rows).toHaveAttribute("role", "group");
+    await expect(rows).toHaveClass("wide");
+    await expect(rows).toHaveAttribute("aria-label", "Cards");
+    await expect(rows).toHaveCSS("color", "rgb(255, 0, 0)");
+    expect(await layout()).toEqual(ours);
+
+    attributes = ' class="narrow"';
+    await refreshRows(page, fixture);
+    await expect(rows).toHaveClass("narrow");
+    await expect(rows).not.toHaveAttribute("role");
+    await expect(rows).not.toHaveAttribute("aria-label");
+    await expect(rows).not.toHaveCSS("color", "rgb(255, 0, 0)");
+    expect(await layout()).toEqual(ours);
+
+    await expectPlace(page, "row-264", 30);
+    await expect(fixture.row("row-265")).toBeFocused();
+    expect(await taggedRowsKept(page)).toBe(true);
+  });
+}
+
 test("a list element that a morph replaces is taken up", async ({ page }) => {
   const { list, row, stream } = await openList(page);
   const html = await page.evaluate(async () => {
