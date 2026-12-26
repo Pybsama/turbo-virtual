@@ -1,3 +1,4 @@
+import type { StaleDetail } from "./events.ts";
 import type { KeyList } from "./key-list.ts";
 import { PageLoader, type Page, type PageRow, type PageSource } from "./page-loader.ts";
 import { RowCache } from "./row-cache.ts";
@@ -10,8 +11,14 @@ export interface RowPagesOptions {
   source: PageSource;
   pageSize: number;
   keys: KeyList;
+  /** The version the keys belong to, if known. */
+  version: string | null;
   /** Called when a page has brought rows, or has failed. */
   onChange(): void;
+  /** Called when a page does not fit the keys; not again until these have been replaced by others. */
+  onStale(reason: StaleDetail["reason"]): void;
+  /** Called when a page has failed. */
+  onError(offset: number, error: unknown): void;
 }
 
 /** The HTML of a list's rows: what is held, what is missing, and which pages to ask for. */
@@ -19,21 +26,29 @@ export class RowPages {
   readonly #pageSize: number;
   readonly #cache = new RowCache();
   readonly #loader: PageLoader;
-  readonly #onChange: () => void;
+  readonly #options: RowPagesOptions;
   #keys: KeyList;
+  #version: string | null;
+  /** Whether a page has shown the keys to be out of date. */
+  #isStale = false;
   /** Rows their own page did not bring; asking for it again would loop. */
   readonly #missing = new Set<string>();
 
-  constructor({ source, pageSize, keys, onChange }: RowPagesOptions) {
+  constructor(options: RowPagesOptions) {
+    const { source, pageSize, keys, version } = options;
+    this.#options = options;
     this.#pageSize = pageSize;
     this.#keys = keys;
-    this.#onChange = onChange;
+    this.#version = version;
     this.#loader = new PageLoader({
       source,
       pageSize,
       onPage: (offset, page) => this.#arrived(offset, page),
-      // The placeholders stay.
-      onError: () => this.#onChange(),
+      onError: (offset, error) => {
+        // The placeholders stay.
+        options.onChange();
+        options.onError(offset, error);
+      },
     });
   }
 
@@ -82,8 +97,11 @@ export class RowPages {
   }
 
   /** Takes over a new order or membership, and gives up requests made for the old one. */
-  replaceKeys(keys: KeyList): void {
+  replaceKeys(keys: KeyList, version: string | null): void {
+    // A refresh that brings the same again has not helped, and nor would another.
+    if (version !== this.#version || !isSame(keys.keys, this.#keys.keys)) this.#isStale = false;
     this.#keys = keys;
+    this.#version = version;
     this.#cache.dropAllExcept((key) => keys.has(key));
     this.reset();
   }
@@ -91,6 +109,25 @@ export class RowPages {
   /** Keeps all HTML for display, but requests it again when wanted. */
   markStale(): void {
     this.#cache.markAllStale();
+    this.reset();
+  }
+
+  /** Requests failed pages again when they are wanted. */
+  retry(): void {
+    this.#loader.retry();
+  }
+
+  /** Forgets the HTML of a row, and gives up a request that may bring it as it was. */
+  invalidate(key: string): void {
+    if (!this.#keys.has(key)) return;
+    this.#cache.drop(key);
+    this.#missing.delete(key);
+    this.#loader.supersede(this.#pageOf(this.#keys.indexOf(key)));
+  }
+
+  /** {@link RowPages.invalidate} for every row. */
+  invalidateAll(): void {
+    this.#cache.clear();
     this.reset();
   }
 
@@ -106,10 +143,29 @@ export class RowPages {
   }
 
   #arrived(offset: number, page: Page): void {
+    const expected = this.#keys.keys.slice(offset, offset + this.#pageSize);
+    // Of a page that does not fit, too: they are the server's rows, wherever they belong.
     this.add(page.rows);
-    for (const key of this.#keys.keys.slice(offset, offset + this.#pageSize)) {
+    for (const key of expected) {
       if (!this.#cache.isFresh(key)) this.#missing.add(key);
     }
-    this.#onChange();
+    this.#options.onChange();
+
+    const reason = this.#mismatch(expected, page);
+    if (!reason || this.#isStale) return;
+    this.#isStale = true;
+    this.#options.onStale(reason);
   }
+
+  /** What shows that a page is not from the list these keys describe, if anything. */
+  #mismatch(expected: readonly string[], { rows, version }: Page): StaleDetail["reason"] | null {
+    const isKnown = version !== null && this.#version !== null;
+    if (isKnown && version !== this.#version) return "version";
+    const keys = rows.map((row) => row.key);
+    return isSame(keys, expected) ? null : "rows";
+  }
+}
+
+function isSame(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((key, index) => key === b[index]);
 }

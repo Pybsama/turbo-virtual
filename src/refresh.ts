@@ -63,11 +63,11 @@ export class Refresh {
     this.#rows = [];
   }
 
-  /** Takes over the new keys and rows. The caller renders afterwards. */
-  apply(keys: KeyList, previous: KeyList): void {
+  /** Takes over the new keys, their version and the rows. The caller renders afterwards. */
+  apply(keys: KeyList, previous: KeyList, version: string | null): void {
     const { pages, pins, position } = this.#options;
     const { place = null, focus = null } = this.#before ?? {};
-    pages.replaceKeys(keys);
+    pages.replaceKeys(keys, version);
     pages.markStale();
     pages.add(this.#rows.map((html) => ({ key: parseRow(html)?.id ?? "", html })));
     this.abandon();

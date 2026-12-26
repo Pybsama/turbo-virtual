@@ -5,6 +5,7 @@ import {
   type Range,
   type VirtualizerOptions,
 } from "@tanstack/virtual-core";
+import { reportLoadError, reportStale } from "./events.ts";
 import { PinnedRows } from "./focus.ts";
 import { HttpPageSource } from "./http-page-source.ts";
 import { KeyList } from "./key-list.ts";
@@ -73,6 +74,11 @@ export class TurboVirtualListElement extends HTMLElement {
     return this.#position?.last ?? null;
   }
 
+  /** The keys of all rows in list order, mounted or not. A copy, for tests and debugging. */
+  get keys(): string[] {
+    return [...this.#keys.keys];
+  }
+
   /**
    * Scrolls to a row and waits until its content is mounted.
    *
@@ -87,6 +93,31 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#render();
     if (this.#position.isHidden) this.#renderWhenShown(this.#running.signal);
     return revealed;
+  }
+
+  /**
+   * Requests pages again that failed to load, each once its rows are near the viewport.
+   * A `turbo-virtual:error` event has told of each failure.
+   */
+  retry(): void {
+    if (!this.#running) return;
+    this.#pages.retry();
+    this.#render();
+  }
+
+  /**
+   * Has rows fetched again when they are next needed, for changes the element cannot see.
+   * A row in view stays as it is until its new content arrives. Requests under way for
+   * these rows are given up, as they may bring the old content. A page that has failed
+   * still takes {@link TurboVirtualListElement.retry}, unless every row is invalidated.
+   *
+   * @param key - The row; without it, every row.
+   */
+  invalidate(key?: string): void {
+    if (!this.#running) return;
+    if (key === undefined) this.#pages.invalidateAll();
+    else this.#pages.invalidate(key);
+    this.#render();
   }
 
   connectedCallback(): void {
@@ -149,7 +180,7 @@ export class TurboVirtualListElement extends HTMLElement {
         return;
       }
       this.#pins.selector = attributes.pin;
-      if (this.#refresh.isUnderWay) this.#applyRefresh(attributes.keys);
+      if (this.#refresh.isUnderWay) this.#applyRefresh(attributes);
       this.#render();
     });
   }
@@ -157,7 +188,7 @@ export class TurboVirtualListElement extends HTMLElement {
   #start(): void {
     const markup = this.#attempt(() => this.#readMarkup());
     if (!markup) return;
-    const { list, renderer, keys, pin, src } = markup;
+    const { list, renderer, keys, version, pin, src } = markup;
 
     this.#list = list;
     this.#renderer = renderer;
@@ -168,7 +199,10 @@ export class TurboVirtualListElement extends HTMLElement {
       source: { load: (...request) => this.source!.load(...request) },
       pageSize: this.#number("page-size", 32),
       keys,
+      version,
       onChange: () => this.#render(),
+      onStale: (reason) => reportStale(this, { reason }),
+      onError: (offset, error) => reportLoadError(this, { offset, error }),
     });
     this.#running = new AbortController();
     const { signal } = this.#running;
@@ -228,7 +262,7 @@ export class TurboVirtualListElement extends HTMLElement {
 
   /** Checks everything the element needs before it touches the DOM. */
   #readMarkup() {
-    const { keys, pin } = this.#readAttributes();
+    const attributes = this.#readAttributes();
     const src = this.getAttribute("src");
     if (!src) throw new TypeError("The src attribute is required");
     const list = this.querySelector<HTMLElement>(":scope > [data-turbo-virtual-list]");
@@ -240,16 +274,16 @@ export class TurboVirtualListElement extends HTMLElement {
     if ([...list.children].some((row) => row.id === "" && !renderer.isPlaceholder(row))) {
       throw new TypeError("Every row needs an id");
     }
-    return { list, renderer, keys, pin, src: new HttpPageSource(src) };
+    return { ...attributes, list, renderer, src: new HttpPageSource(src) };
   }
 
   /** The attributes that can change without starting over. */
-  #readAttributes(): { keys: KeyList; pin: string } {
+  #readAttributes(): { keys: KeyList; version: string | null; pin: string } {
     const keys = KeyList.parse(this.getAttribute("keys"));
     const pin = this.getAttribute("pin") ?? DEFAULT_PIN;
     // Throws when it is not a selector.
     this.matches(pin);
-    return { keys, pin };
+    return { keys, version: this.getAttribute("version"), pin };
   }
 
   /** Answers null, and says why on the console, when `read` throws. */
@@ -337,11 +371,11 @@ export class TurboVirtualListElement extends HTMLElement {
   }
 
   /** Takes over the server's rows. The caller renders. */
-  #applyRefresh(keys: KeyList): void {
+  #applyRefresh({ keys, version }: { keys: KeyList; version: string | null }): void {
     this.#position.catchUp();
     const previous = this.#keys;
     this.#keys = keys;
-    this.#refresh.apply(keys, previous);
+    this.#refresh.apply(keys, previous, version);
     // A morph of the host has removed it.
     this.#turnOffScrollAnchoring();
     if (!this.#virtualizer) return;

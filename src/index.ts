@@ -1,6 +1,7 @@
 import { TurboVirtualListElement } from "./turbo-virtual-list-element.ts";
 
 export { TurboVirtualListElement };
+export type { LoadErrorDetail, StaleDetail } from "./events.ts";
 export type { Place } from "./place.ts";
 export type { RevealAlign, RevealOptions } from "./reveal.ts";
 

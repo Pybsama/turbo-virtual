@@ -1,3 +1,8 @@
+/** The part of `window.Turbo` used here, when the page runs Turbo. */
+interface Turbo {
+  session: { refresh(url: string): void };
+}
+
 /** What {@link connectTurbo} reports. */
 export interface TurboCallbacks {
   /** A refresh has begun; the DOM is still as the reader sees it. May be called more than once per refresh. */
@@ -30,4 +35,15 @@ export function connectTurbo(
   };
   host.addEventListener("turbo:before-morph-element", beforeMorph);
   return () => host.removeEventListener("turbo:before-morph-element", beforeMorph);
+}
+
+/** Asks the server for a new `host`: through the closest frame that can reload, or else the page. */
+export function requestRefresh(host: HTMLElement): void {
+  const frame = host.closest<HTMLElement & { reload(): Promise<void> }>("turbo-frame[src]");
+  if (frame) {
+    void frame.reload();
+    return;
+  }
+  const { Turbo } = window as { Turbo?: Turbo };
+  Turbo?.session.refresh(location.href);
 }
