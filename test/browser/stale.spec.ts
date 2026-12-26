@@ -726,7 +726,12 @@ test("a stale list is refreshed after a visit that is a download", async ({ page
   await page.evaluate(() => window.Turbo.visit("/export"));
   await downloaded;
   const version = await goStale(page, fixture);
-  await page.clock.fastForward(LOAD_PATIENCE);
+  const requests = refreshRequests(page);
+  // It could as well be a page that takes long.
+  await page.clock.fastForward(LOAD_PATIENCE - 2000);
+  await page.evaluate(() => fetch("/admin?op=state"));
+  expect(requests).toEqual([]);
+  await page.clock.fastForward(2000);
   await expect(fixture.list).toHaveAttribute("version", version);
 });
 
