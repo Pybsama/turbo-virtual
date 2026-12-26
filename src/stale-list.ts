@@ -1,11 +1,17 @@
 import { reportStale, type StaleDetail } from "./events.ts";
 import { requestRefresh } from "./turbo-adapter.ts";
 
-/** Has a list refreshed that is out of date: once, and not before Turbo is idle. */
+/**
+ * Has a list refreshed that is out of date: once, and not before Turbo is idle. A refresh
+ * that something cancels does not count, unlike one that fails or does not help.
+ */
 export class StaleList {
   readonly #host: HTMLElement;
-  /** `owed` while Turbo is too busy for it, `asked` from the request until it is over. */
-  #refresh: "none" | "owed" | "asked" = "none";
+  /**
+   * `undecided` while listeners can cancel it, `owed` while Turbo is too busy for it, and
+   * the signal of its request from then until it is over.
+   */
+  #refresh: "none" | "undecided" | "owed" | AbortSignal = "none";
 
   constructor(host: HTMLElement) {
     this.#host = host;
@@ -18,15 +24,17 @@ export class StaleList {
 
   /** Call when the list is found out of date. Refreshes it unless a listener cancels that. */
   found(detail: StaleDetail): void {
-    // Until the listeners have decided.
-    this.#refresh = "asked";
+    this.#refresh = "undecided";
     if (reportStale(this.#host, detail)) this.#request();
     else this.#refresh = "none";
   }
 
-  /** Call when a refresh has been applied, whoever asked for it. */
-  refreshed(): void {
-    if (this.#refresh === "asked") this.#refresh = "none";
+  /**
+   * Call when a refresh has been applied, whoever asked for it, with whether the list is
+   * still out of date.
+   */
+  refreshed(isStale: boolean): void {
+    if (this.#isRequested && !(isStale && this.#isCanceled)) this.#refresh = "none";
   }
 
   /**
@@ -36,13 +44,22 @@ export class StaleList {
    */
   turboIdle(isStale: boolean): boolean {
     if (this.#refresh === "none") return false;
-    if (this.#refresh === "owed" && isStale) this.#request();
+    if (isStale && (this.#refresh === "owed" || this.#isCanceled)) this.#request();
     else this.#refresh = "none";
     return this.#refresh === "none";
   }
 
+  get #isRequested(): boolean {
+    return this.#refresh instanceof AbortSignal;
+  }
+
+  get #isCanceled(): boolean {
+    return this.#refresh instanceof AbortSignal && this.#refresh.aborted;
+  }
+
   #request(): void {
     const outcome = requestRefresh(this.#host);
-    this.#refresh = ({ started: "asked", busy: "owed", impossible: "none" } as const)[outcome];
+    if (outcome === "impossible") this.#refresh = "none";
+    else this.#refresh = outcome === "busy" ? "owed" : outcome;
   }
 }

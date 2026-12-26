@@ -49,10 +49,12 @@ export function connectTurbo(
 }
 
 /**
- * What became of a request for a refresh: `busy` when Turbo has to finish something first,
- * so ask again when it is idle; `impossible` without Turbo or in a disabled frame.
+ * What became of a request for a refresh: once started, a signal that is aborted if the
+ * refresh is canceled. `busy` when Turbo has to finish something first, so ask again when
+ * it is idle; `impossible` without Turbo, in a disabled frame, or when the application
+ * prevents the visit.
  */
-export type RefreshRequest = "started" | "busy" | "impossible";
+export type RefreshRequest = AbortSignal | "busy" | "impossible";
 
 /** The frame to reload for a new `host`, if any. Without Turbo it is an unknown element. */
 function reloadableFrame(host: HTMLElement): FrameElement | null {
@@ -74,11 +76,10 @@ export function requestRefresh(host: HTMLElement): RefreshRequest {
   if (isBusy(host)) return "busy";
   if (frame) {
     void frame.reload();
-    // One that is disabled does not load.
-    return turboActivity.isFrameBusy(frame) ? "started" : "impossible";
+    return turboActivity.frameSignal(frame) ?? "impossible";
   }
   // Turbo takes a replace visit to the same path for a page refresh. Its own
   // `session.refresh` does nothing on a page with a `<base>`.
   Turbo!.visit(location.href, { action: "replace", shouldCacheSnapshot: false });
-  return "started";
+  return turboActivity.visitSignal ?? "impossible";
 }

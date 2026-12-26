@@ -463,7 +463,7 @@ export class TurboVirtualListElement extends HTMLElement {
     const previous = this.#keys;
     this.#keys = keys;
     this.#refresh.apply(keys, previous, version);
-    this.#staleList.refreshed();
+    this.#staleList.refreshed(this.#pages.isStale);
     // A morph of the host has removed it.
     this.#turnOffScrollAnchoring();
     if (!this.#virtualizer) return;

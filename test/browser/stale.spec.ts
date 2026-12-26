@@ -203,13 +203,18 @@ async function goStale(page: Page, fixture: Fixture): Promise<string> {
 const submitForm = (
   page: Page,
   action: string,
-  { confirm, framed = false }: { confirm?: string; framed?: boolean } = {},
+  {
+    confirm,
+    framed = false,
+    action: visit,
+  }: { confirm?: string; framed?: boolean; action?: "advance" } = {},
 ) =>
   page.evaluate(
-    ([action, confirm, framed]) => {
+    ([action, confirm, framed, visit]) => {
       const form = document.createElement("form");
       form.method = "post";
       form.action = action;
+      if (visit) form.dataset["turboAction"] = visit;
       if (confirm !== undefined) form.dataset["turboConfirm"] = confirm;
       const parent = framed ? document.createElement("turbo-frame") : document.body;
       parent.append(form);
@@ -219,7 +224,7 @@ const submitForm = (
       }
       form.requestSubmit();
     },
-    [action, confirm, framed] as const,
+    [action, confirm, framed, visit] as const,
   );
 
 const canceled = (page: Page) => page.evaluate(() => window.canceled);
@@ -492,6 +497,48 @@ for (const [name, end] of Object.entries(quietEndings)) {
     expect(await seen(page)).toEqual([STALE_VERSION]);
   });
 }
+
+test("a refresh that a form cancels is asked for again", async ({ page }) => {
+  const fixture = await openList(page);
+  await watch(page);
+  const requests = refreshRequests(page);
+  const { held } = await holdNext(page, "/");
+  const version = await goStale(page, fixture);
+  await held;
+  // Answered with a stream, so that no visit follows.
+  await submitForm(page, "/submit");
+  await expect(fixture.list).toHaveAttribute("version", version);
+  expect(await page.evaluate(() => window.submitted)).toEqual([true]);
+  expect(requests).toEqual(["/", "/"]);
+  expect(await seen(page)).toEqual([STALE_VERSION]);
+});
+
+test("a refresh that the visit of a form in a frame cancels is asked for again", async ({
+  page,
+}) => {
+  const fixture = await openList(page);
+  await watch(page);
+  const original = page.url();
+  // The visit takes the page to this path, which the refresh then requests.
+  await page.route(
+    (url) => url.pathname === "/submit",
+    async (route) => {
+      const body =
+        route.request().method() === "POST"
+          ? `<turbo-frame id="side">Saved</turbo-frame>`
+          : await (await page.request.get(original)).text();
+      await route.fulfill({ contentType: "text/html", body });
+    },
+  );
+  const { held, release } = await holdNext(page, "/submit");
+  await submitForm(page, "/submit", { framed: true, action: "advance" });
+  await held;
+  const version = await goStale(page, fixture);
+  release();
+  await expect(fixture.list).toHaveAttribute("version", version);
+  expect(new URL(page.url()).pathname).toBe("/submit");
+  expect(await seen(page)).toEqual([STALE_VERSION]);
+});
 
 test("a refresh waits until a rejected form is rendered", async ({ page }) => {
   const fixture = await openList(page);

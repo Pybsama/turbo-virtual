@@ -111,6 +111,16 @@ class TurboActivity {
     return this.#frames.has(frame) || this.#isSubmitting;
   }
 
+  /** Aborted when the page visit under way is canceled. Null without a visit that has a request. */
+  get visitSignal(): AbortSignal | null {
+    return this.#visit?.signal ?? null;
+  }
+
+  /** Aborted when what `frame` is loading is canceled. Null when it is not loading. */
+  frameSignal(frame: Element): AbortSignal | null {
+    return this.#frames.get(frame) ?? null;
+  }
+
   /** Calls `listener` whenever something has ended, though something else may be under way. */
   onChange(listener: () => void, signal: AbortSignal): void {
     this.#listeners.add(listener);
