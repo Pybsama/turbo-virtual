@@ -1,0 +1,199 @@
+/** A row to mount and its position, in px from the top of the scroller's content. */
+export interface RenderItem {
+  key: string;
+  index: number;
+  start: number;
+  end: number;
+  size: number;
+}
+
+/** What a render left in the list, and what it took out. */
+export interface RenderResult {
+  /** Every mounted row by key, placeholders included. */
+  rows: Map<string, HTMLElement>;
+  /** Keys that were mounted before this render and no longer are. */
+  removed: string[];
+}
+
+/** The part of `window.Turbo` used here, when the page runs Turbo. */
+interface Turbo {
+  morphElements?(current: Element, next: Element): void;
+}
+
+// An attribute, not a record: it has to survive in a snapshot of the page.
+const PLACEHOLDER = "data-turbo-virtual-placeholder";
+
+/** Mounts rows in a list in normal flow, standing in for the rest with padding. */
+export class Renderer {
+  readonly #list: HTMLElement;
+  readonly #placeholder: Element | null;
+  /** The HTML each real row was built from or last updated to. */
+  readonly #html = new WeakMap<Element, string>();
+  readonly #placeholderKeys = new WeakMap<Element, string>();
+
+  /**
+   * @param list - Its element children are the rows.
+   * @param placeholder - Its first element stands in for rows without HTML.
+   */
+  constructor(list: HTMLElement, placeholder: HTMLTemplateElement | null) {
+    this.#list = list;
+    this.#placeholder = placeholder?.content.firstElementChild ?? null;
+  }
+
+  /**
+   * Mounts exactly `items`, in order, in normal flow.
+   *
+   * @param total - Height of the whole list.
+   * @param margin - The list's offset inside the scroller.
+   * @param html - Answers a row's HTML, or undefined to show a placeholder.
+   * @param skipUpdate - Answers true for rows whose content must be left alone.
+   */
+  render(
+    items: readonly RenderItem[],
+    total: number,
+    margin: number,
+    html: (key: string) => string | undefined,
+    skipUpdate: (key: string) => boolean = () => false,
+  ): RenderResult {
+    const { style } = this.#list;
+    // First, so that the scroll position is not clamped while rows change.
+    style.minHeight = `${total}px`;
+
+    const { mounted, removed } = this.#removeUnwanted(new Set(items.map((item) => item.key)));
+    const rows = new Map<string, HTMLElement>();
+    let cursor = this.#list.firstElementChild;
+    let previousEnd = items[0]?.start ?? margin;
+    for (const item of items) {
+      const content = html(item.key);
+      let row = mounted.get(item.key);
+      if (row && content !== undefined) {
+        if (this.isPlaceholder(row)) {
+          if (cursor === row) cursor = row.nextElementSibling;
+          row.remove();
+          row = undefined;
+        } else if (!skipUpdate(item.key)) {
+          this.#update(row, content);
+        }
+      }
+      row ??= content === undefined ? this.#buildPlaceholder(item.key) : this.#build(content);
+
+      if (cursor === row) cursor = row.nextElementSibling;
+      else this.#place(row, cursor);
+
+      row.setAttribute("data-index", String(item.index));
+      setMarginTop(row, item.start - previousEnd);
+      if (this.isPlaceholder(row)) row.style.height = `${item.size}px`;
+      previousEnd = item.end;
+      rows.set(item.key, row);
+    }
+
+    style.paddingTop = `${(items[0]?.start ?? margin) - margin}px`;
+    style.paddingBottom = `${Math.max(0, total - (previousEnd - margin))}px`;
+    return { rows, removed };
+  }
+
+  /** Whether `row` stands in for a row whose HTML is not loaded. */
+  isPlaceholder(row: Element): boolean {
+    return row.hasAttribute(PLACEHOLDER);
+  }
+
+  /**
+   * Removes everything a renderer wrote: placeholders, padding, `min-height`,
+   * margins and `data-index`. Works on markup restored from a snapshot too.
+   *
+   * @returns Whether any row carried such traces.
+   */
+  clear(): boolean {
+    let found = false;
+    for (const row of this.#rows()) {
+      if (this.isPlaceholder(row)) {
+        row.remove();
+        found = true;
+      } else if (row.hasAttribute("data-index")) {
+        row.removeAttribute("data-index");
+        setMarginTop(row, 0);
+        found = true;
+      }
+    }
+    for (const property of ["padding-top", "padding-bottom", "min-height"]) {
+      this.#list.style.removeProperty(property);
+    }
+    return found;
+  }
+
+  #rows(): HTMLElement[] {
+    return [...this.#list.children] as HTMLElement[];
+  }
+
+  #removeUnwanted(wanted: ReadonlySet<string>): {
+    mounted: Map<string, HTMLElement>;
+    removed: string[];
+  } {
+    const mounted = new Map<string, HTMLElement>();
+    const removed: string[] = [];
+    for (const row of this.#rows()) {
+      const key = this.#placeholderKeys.get(row) ?? row.id;
+      if (wanted.has(key) && !mounted.has(key)) {
+        mounted.set(key, row);
+      } else {
+        row.remove();
+        if (!wanted.has(key)) removed.push(key);
+      }
+    }
+    return { mounted, removed };
+  }
+
+  #build(html: string): HTMLElement {
+    const row = parseRow(html);
+    this.#html.set(row, html);
+    return row;
+  }
+
+  #buildPlaceholder(key: string): HTMLElement {
+    const row = (this.#placeholder?.cloneNode(true) ??
+      document.createElement(this.#rowTag())) as HTMLElement;
+    row.removeAttribute("id");
+    row.setAttribute(PLACEHOLDER, "");
+    row.style.boxSizing = "border-box";
+    this.#placeholderKeys.set(row, key);
+    return row;
+  }
+
+  #rowTag(): string {
+    const row = this.#list.firstElementChild;
+    if (row) return row.localName;
+    return this.#list.matches("ul, ol, menu") ? "li" : "div";
+  }
+
+  #update(row: HTMLElement, html: string): void {
+    // A row the server rendered inline has no record yet, nor any trace of ours.
+    const current = this.#html.get(row) ?? row.outerHTML;
+    this.#html.set(row, html);
+    if (current === html) return;
+    const next = parseRow(html);
+    const { Turbo } = window as { Turbo?: Turbo };
+    if (Turbo?.morphElements) Turbo.morphElements(row, next);
+    else row.replaceChildren(...next.childNodes);
+  }
+
+  #place(row: HTMLElement, before: Element | null): void {
+    // Unlike insertBefore, moveBefore keeps focus and other state in the row.
+    if (row.isConnected && "moveBefore" in this.#list) this.#list.moveBefore(row, before);
+    else this.#list.insertBefore(row, before);
+  }
+}
+
+function parseRow(html: string): HTMLElement {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  return template.content.firstElementChild as HTMLElement;
+}
+
+function setMarginTop(row: HTMLElement, margin: number): void {
+  if (margin > 0) {
+    row.style.marginTop = `${margin}px`;
+  } else if (row.style.marginTop !== "") {
+    row.style.marginTop = "";
+    if (row.getAttribute("style") === "") row.removeAttribute("style");
+  }
+}
