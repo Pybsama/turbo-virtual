@@ -1,0 +1,164 @@
+import { describe, expect, test, vi } from "vitest";
+import { PageLoader, type Page } from "./page-loader.ts";
+
+interface Request {
+  offset: number;
+  limit: number;
+  signal: AbortSignal;
+  resolve(page: Page): void;
+  reject(error: unknown): void;
+}
+
+function setup() {
+  const requests: Request[] = [];
+  const onPage = vi.fn();
+  const onError = vi.fn();
+  const loader = new PageLoader({
+    source: {
+      load: (offset, limit, signal) =>
+        new Promise<Page>((resolve, reject) => {
+          requests.push({ offset, limit, signal, resolve, reject });
+        }),
+    },
+    pageSize: 32,
+    onPage,
+    onError,
+  });
+  const request = (index: number): Request => {
+    const found = requests[index];
+    if (!found) throw new Error(`no request ${index}`);
+    return found;
+  };
+  return { loader, requests, request, onPage, onError };
+}
+
+const page = (key: string): Page => ({
+  rows: [{ key, html: `<li id="${key}"></li>` }],
+  version: "1",
+});
+
+// Lets the loader's continuations run after a request settles.
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+describe("PageLoader", () => {
+  test("requests each wanted page once", () => {
+    const { loader, requests } = setup();
+    loader.want([0, 32]);
+    loader.want([0, 32]);
+    expect(requests.map((r) => [r.offset, r.limit])).toEqual([
+      [0, 32],
+      [32, 32],
+    ]);
+    expect(loader.pending).toBe(2);
+  });
+
+  test("aborts pages no longer wanted", async () => {
+    const { loader, request, onPage, onError } = setup();
+    loader.want([0]);
+    loader.want([32]);
+    expect(request(0).signal.aborted).toBe(true);
+    expect(request(1).signal.aborted).toBe(false);
+    expect(loader.pending).toBe(1);
+    request(0).resolve(page("a"));
+    await settled();
+    expect(onPage).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  test("an aborted request's rejection is not an error", async () => {
+    const { loader, request, onError } = setup();
+    loader.want([0]);
+    loader.want([]);
+    request(0).reject(new DOMException("Aborted", "AbortError"));
+    await settled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(loader.failedAt(0)).toBe(false);
+  });
+
+  test("delivers a page to onPage", async () => {
+    const { loader, request, onPage } = setup();
+    loader.want([0]);
+    const delivered = page("a");
+    request(0).resolve(delivered);
+    await settled();
+    expect(onPage).toHaveBeenCalledExactlyOnceWith(0, delivered);
+    expect(loader.pending).toBe(0);
+  });
+
+  test("a response from before reset() is discarded", async () => {
+    const { loader, request, onPage } = setup();
+    loader.want([0]);
+    loader.reset();
+    expect(request(0).signal.aborted).toBe(true);
+    loader.want([0]);
+    request(0).resolve(page("old"));
+    await settled();
+    expect(onPage).not.toHaveBeenCalled();
+    expect(loader.pending).toBe(1);
+    const current = page("new");
+    request(1).resolve(current);
+    await settled();
+    expect(onPage).toHaveBeenCalledExactlyOnceWith(0, current);
+  });
+
+  test("a superseded request is discarded and requested again", async () => {
+    const { loader, requests, request, onPage, onError } = setup();
+    loader.want([0]);
+    loader.supersede(0);
+    expect(request(0).signal.aborted).toBe(true);
+    loader.want([0]);
+    expect(requests).toHaveLength(2);
+    request(0).resolve(page("old"));
+    await settled();
+    expect(onPage).not.toHaveBeenCalled();
+    expect(loader.pending).toBe(1);
+    const current = page("new");
+    request(1).resolve(current);
+    await settled();
+    expect(onPage).toHaveBeenCalledExactlyOnceWith(0, current);
+
+    loader.want([32]);
+    loader.supersede(32);
+    request(2).reject(new Error("late"));
+    await settled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(loader.failedAt(32)).toBe(false);
+  });
+
+  test("superseding an offset that is not in flight does nothing", () => {
+    const { loader, request } = setup();
+    loader.want([0]);
+    loader.supersede(32);
+    expect(loader.pending).toBe(1);
+    expect(request(0).signal.aborted).toBe(false);
+  });
+
+  test("a failure is reported once and not retried until retry()", async () => {
+    const { loader, requests, request, onPage, onError } = setup();
+    loader.want([0]);
+    const error = new Error("boom");
+    request(0).reject(error);
+    await settled();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(0, error);
+    expect(onPage).not.toHaveBeenCalled();
+    expect(loader.failedAt(0)).toBe(true);
+    expect(loader.pending).toBe(0);
+    loader.want([0]);
+    expect(requests).toHaveLength(1);
+    loader.retry();
+    expect(loader.failedAt(0)).toBe(false);
+    loader.want([0]);
+    expect(requests).toHaveLength(2);
+  });
+
+  test("reset() forgets failures", async () => {
+    const { loader, requests, request } = setup();
+    loader.want([0]);
+    request(0).reject(new Error("boom"));
+    await settled();
+    loader.reset();
+    expect(loader.failedAt(0)).toBe(false);
+    loader.want([0]);
+    expect(requests).toHaveLength(2);
+  });
+});
