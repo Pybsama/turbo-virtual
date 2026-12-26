@@ -379,3 +379,28 @@ test("a render before the scroll event does not undo the scrolling", async ({ pa
   await expect.poll(async () => (await row("row-262").boundingBox())?.height).toBe(300);
   await expect.poll(() => rowNumber(page)).toBeGreaterThan(280);
 });
+
+for (const scroller of ["shared", "window"] as const) {
+  test(`a reveal beside another list in one scroller: ${scroller}`, async ({ page }) => {
+    await openList(page, { scroller, twin: true });
+    // The first list measures rows on the way, and corrects the offset for them.
+    await goTo(page, "t-row-100", 0, "list-2");
+    await goTo(page, "row-900", 0);
+    await goTo(page, "t-row-300", 0, "list-2");
+  });
+
+  test(`the later of two reveals in one scroller wins: ${scroller}`, async ({ page }) => {
+    await openList(page, { scroller, twin: true });
+    const found = await page.evaluate(() => {
+      const [first, second] = ["list", "list-2"].map(
+        (id) => document.getElementById(id) as TurboVirtualListElement,
+      );
+      return Promise.all([
+        first!.reveal("row-900").then((row) => row?.id ?? null),
+        second!.reveal("t-row-100").then((row) => row?.id ?? null),
+      ]);
+    });
+    expect(found).toEqual([null, "t-row-100"]);
+    await expectPlace(page, "t-row-100", 0, "list-2");
+  });
+}

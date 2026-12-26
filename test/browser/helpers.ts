@@ -16,7 +16,8 @@ export interface ListOptions {
   kind?: "cards" | "thread" | "feed";
   mode?: "page" | "frame" | "frame-replace";
   n?: number;
-  scroller?: "self" | "outer" | "window";
+  /** `outer` gives each list of a twin page its own scroller, `shared` one for both. */
+  scroller?: "self" | "outer" | "shared" | "window";
   twin?: boolean;
   footer?: number;
   pageSize?: number;

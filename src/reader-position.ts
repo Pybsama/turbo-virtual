@@ -68,7 +68,7 @@ export class ReaderPosition {
     const { pending, last, lastAtEdge } = this.#place;
     const virtualizer = this.#virtualizer;
     if (!virtualizer || this.isHidden) return pending ?? (lastAtEdge ? null : last);
-    if (pending && !this.#hasMoved()) return pending;
+    if (pending && !this.#hasReaderMoved()) return pending;
     if (this.isAtEdge) return null;
     // A morph that has changed what is above the list has moved the rows already.
     if (Math.abs(this.#scroller.offset - this.#recordedAt) <= 1) return last;
@@ -105,6 +105,7 @@ export class ReaderPosition {
         // Not the scroller's `scroll-behavior`: positions on the way would read as
         // the reader's.
         scrollToFn(offset, { ...options, behavior: "instant" }, virtualizer);
+        this.#scroller.noteListScroll();
         this.#settledAt = this.#scroller.offset;
       },
       observeElementOffset: (virtualizer, report) => {
@@ -152,6 +153,7 @@ export class ReaderPosition {
     this.release();
     this.#reveal = new Reveal(key, options);
     this.#place.pending = { key, offset: 0 };
+    this.#scroller.startSeeking(this);
     return this.#reveal.promise;
   }
 
@@ -160,6 +162,7 @@ export class ReaderPosition {
     const reveal = this.#reveal;
     if (this.#place.pending) this.#virtualizer?.cancelScroll();
     this.#place.release();
+    this.#scroller.stopSeeking(this);
     this.#reveal = null;
     reveal?.settle(null);
   }
@@ -171,6 +174,7 @@ export class ReaderPosition {
     if (pending && pending.key === place?.key) return;
     this.release();
     this.#place.pending = place;
+    if (place) this.#scroller.startSeeking(this);
   }
 
   /**
@@ -231,6 +235,11 @@ export class ReaderPosition {
     this.#recordedAt = this.#scroller.offset;
   }
 
+  /** Whether the reader has scrolled, and not another list in the same scroller. */
+  #hasReaderMoved(): boolean {
+    return this.#hasMoved() && !this.#scroller.isWhereListPutIt;
+  }
+
   /** Whether someone else has scrolled since this was last noted. */
   #hasMoved(): boolean {
     return Math.abs(this.#scroller.offset - this.#settledAt) > 1;
@@ -242,7 +251,10 @@ export class ReaderPosition {
     // then moved, but the reader has not.
     const moved = this.#hasMoved();
     if (moved) {
-      this.release();
+      if (this.#hasReaderMoved()) {
+        this.#scroller.noteReaderScroll();
+        this.release();
+      }
       this.#settledAt = this.#scroller.offset;
     }
     this.#place.lastAtEdge = this.#isAtEdge(virtualizer) || (this.#place.lastAtEdge && !moved);

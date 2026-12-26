@@ -257,3 +257,19 @@ for (const scroller of ["outer", "window"] as const) {
     });
   }
 }
+
+for (const scroller of ["shared", "window"] as const) {
+  test(`two lists in one scroller keep place through a refresh: ${scroller}`, async ({ page }) => {
+    const { admin, refresh, row } = await openList(page, { scroller, twin: true });
+    await goTo(page, "t-row-100", 0, "list-2");
+    await goTo(page, "t-row-100", 30, "list-2");
+    // Both lists change, the first one above the reader.
+    for (let n = 0; n < 5; n++) await admin("prepend");
+    await admin("move", { kind: "thread", from: 400, to: 10 });
+    await admin("bump", { kind: "thread", id: "t-row-101" });
+    await refresh();
+    await expect(row("t-row-101").locator(".t")).toHaveText("thread t-row-101 rev 1");
+    await expect(row("t-row-101")).toHaveAttribute("data-index", "101");
+    await expectPlace(page, "t-row-100", 30, "list-2");
+  });
+}

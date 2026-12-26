@@ -82,9 +82,10 @@ export class TurboVirtualListElement extends HTMLElement {
    *
    * @param options - `focus` does nothing on a row that is not focusable.
    * @returns The row, or null when it is not in the list, could not be loaded, or
-   * something else came first: the reader, another call, a new `src`. By then the
-   * list may already have scrolled. Null also when the list has just been found stale
-   * and the row is no longer where it was; reveal it again once the list is refreshed.
+   * something else came first: the reader, another call (also on another list in the
+   * same scroller), a new `src`. By then the list may already have scrolled. Null also
+   * when the list has just been found stale and the row is no longer where it was;
+   * reveal it again once the list is refreshed.
    */
   reveal(key: string, options: RevealOptions = {}): Promise<HTMLElement | null> {
     if (!this.#running || !this.#keys.has(key)) return Promise.resolve(null);

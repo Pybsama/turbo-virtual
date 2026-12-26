@@ -163,6 +163,7 @@ function hostHtml(options: PageOptions, n: 1 | 2): string {
 
   const scrollerAttribute = {
     outer: ` scroller="#scroller${suffix}"`,
+    shared: ` scroller="#scroller"`,
     window: ` scroller="window"`,
   }[scroller];
 
@@ -239,7 +240,9 @@ const HEAD = `<meta name="turbo-refresh-method" content="morph">
 
 function fixturePage(params: URLSearchParams): string {
   const options = pageOptions(params);
-  const sections = sectionHtml(options, 1) + (options.twin ? sectionHtml(options, 2) : "");
+  const lists = sectionHtml(options, 1) + (options.twin ? sectionHtml(options, 2) : "");
+  const sections =
+    options.scroller === "shared" ? `<div id="scroller" class="scroller">${lists}</div>` : lists;
   // First, as it counts for the URLs after it.
   const base = params.has("base") ? `<base href="/">\n` : "";
   return documentHtml("turbo-virtual fixture", base + HEAD, sections);
