@@ -234,7 +234,9 @@ const HEAD = `<meta name="turbo-refresh-method" content="morph">
 function fixturePage(params: URLSearchParams): string {
   const options = pageOptions(params);
   const sections = sectionHtml(options, 1) + (options.twin ? sectionHtml(options, 2) : "");
-  return documentHtml("turbo-virtual fixture", HEAD, sections);
+  // First, as it counts for the URLs after it.
+  const base = params.has("base") ? `<base href="/">\n` : "";
+  return documentHtml("turbo-virtual fixture", base + HEAD, sections);
 }
 
 /** A frame reload's response. No `src`: Turbo rejects a frame that references itself. */
@@ -404,6 +406,7 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
 
   switch (url.pathname) {
     case "/":
+    case "/nested/list":
       return send(response, 200, fixturePage(params), "text/html");
     case "/frame":
       return send(response, 200, fixtureFrame(params), "text/html");

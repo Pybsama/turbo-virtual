@@ -1,3 +1,5 @@
+import { pageTurbo } from "./turbo-adapter.ts";
+
 /** A row to mount and its position, in px from the top of the scroller's content. */
 export interface RenderItem {
   key: string;
@@ -13,11 +15,6 @@ export interface RenderResult {
   rows: Map<string, HTMLElement>;
   /** Keys that were mounted before this render and no longer are. */
   removed: string[];
-}
-
-/** The part of `window.Turbo` used here, when the page runs Turbo. */
-interface Turbo {
-  morphElements?(current: Element, next: Element): void;
 }
 
 // An attribute, not a record: it has to survive in a snapshot of the page.
@@ -184,7 +181,7 @@ export class Renderer {
     this.#html.set(row, html);
     if (current === html) return;
     const next = parseRow(html);
-    const { Turbo } = window as { Turbo?: Turbo };
+    const Turbo = pageTurbo();
     if (Turbo?.morphElements) Turbo.morphElements(row, next);
     else row.replaceChildren(...next.childNodes);
   }

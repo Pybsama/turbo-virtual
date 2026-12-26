@@ -15,6 +15,8 @@ declare global {
     seen: Seen[];
     /** How often Turbo has rendered the page or a frame. */
     renders: number;
+    /** Elements that a refresh has to keep. */
+    kept: Element[];
   }
 }
 
@@ -55,12 +57,12 @@ const seen = (page: Page) => page.evaluate(() => window.seen);
 
 const renders = (page: Page) => page.evaluate(() => window.renders);
 
-/** The paths of the refreshes requested from now on, `/` or `/frame`. */
+/** The paths of the refreshes requested from now on, of the page or its frame. */
 function refreshRequests(page: Page): string[] {
   const paths: string[] = [];
   page.on("request", (request) => {
     const { pathname } = new URL(request.url());
-    if (pathname === "/" || pathname === "/frame") paths.push(pathname);
+    if (["/", "/nested/list", "/frame"].includes(pathname)) paths.push(pathname);
   });
   return paths;
 }
@@ -101,6 +103,74 @@ test("without a reloadable frame the page is refreshed", async ({ page }) => {
   await expect.poll(() => renders(page)).toBe(1);
   expect(await seen(page)).toEqual([STALE_VERSION]);
   expect(requests).toEqual(["/"]);
+});
+
+test("a page with a base URL is refreshed by a morph", async ({ page }) => {
+  const fixture = await openList(page, { base: true });
+  await goTo(page, "row-264", 30);
+  await fixture.row("row-265").focus();
+  await watch(page);
+  const requests = refreshRequests(page);
+  const url = page.url();
+  await page.evaluate(() => {
+    window.kept = [...document.querySelectorAll("#list, #rows > li")];
+  });
+  const { version } = await fixture.admin("move", { from: 1500, to: 10 });
+  // Requests the rows in view, without scrolling.
+  await invalidate(fixture);
+  await expect(fixture.list).toHaveAttribute("version", version);
+  await expect.poll(() => renders(page)).toBe(1);
+  await expect(fixture.row("row-265")).toHaveAttribute("data-index", "265");
+  await expectPlace(page, "row-264", 30);
+  await expect(fixture.row("row-265")).toBeFocused();
+  // A page rendered or loaded anew would have others.
+  expect(
+    await page.evaluate(
+      () => window.kept.length > 10 && window.kept.every((element) => element.isConnected),
+    ),
+  ).toBe(true);
+  expect(page.url()).toBe(url);
+  expect(await seen(page)).toEqual([STALE_VERSION]);
+  expect(requests).toEqual(["/nested/list"]);
+});
+
+test("a stale list does not keep the reader from leaving", async ({ page }) => {
+  const fixture = await openList(page);
+  await watch(page);
+  const requests = refreshRequests(page);
+  let leave = () => {};
+  await page.route(
+    (url) => url.pathname === "/other",
+    async (route) => {
+      await new Promise<void>((resolve) => (leave = resolve));
+      await route.continue();
+    },
+  );
+  const leaving = page.waitForRequest((request) => new URL(request.url()).pathname === "/other");
+  await page.evaluate(() => window.Turbo.visit("/other"));
+  await leaving;
+  await fixture.admin("move", { from: 1500, to: 10 });
+  await invalidate(fixture);
+  await expect.poll(() => seen(page)).toEqual([STALE_VERSION]);
+  leave();
+  await expect(page.getByRole("link", { name: "Back to the list" })).toBeVisible();
+  expect(requests).toEqual([]);
+});
+
+test("a stale list in a frame does without Turbo", async ({ page }) => {
+  const fixture = await openList(page, { mode: "frame" });
+  await watch(page);
+  const requests = refreshRequests(page);
+  // As when Turbo has not been loaded: the frame is an unknown element then.
+  await page.evaluate(() => {
+    Object.assign(window, { Turbo: undefined });
+    Object.assign(document.querySelector("turbo-frame")!, { reload: undefined });
+  });
+  await fixture.admin("move", { from: 1500, to: 10 });
+  await goTo(page, "row-900");
+  await expect.poll(() => seen(page)).toEqual([STALE_VERSION]);
+  await goTo(page, "row-600");
+  expect(requests).toEqual([]);
 });
 
 for (const mode of ["frame", "page"] as const) {

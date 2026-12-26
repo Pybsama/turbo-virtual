@@ -1,6 +1,13 @@
-/** The part of `window.Turbo` used here, when the page runs Turbo. */
+/** The part of `window.Turbo` that this package uses. */
 interface Turbo {
-  session: { refresh(url: string): void };
+  morphElements?(current: Element, next: Element): void;
+  navigator?: { currentVisit?: object };
+  visit(url: string, options: { action: "replace"; shouldCacheSnapshot: boolean }): void;
+}
+
+/** `window.Turbo`, when the page runs Turbo. */
+export function pageTurbo(): Turbo | undefined {
+  return (window as { Turbo?: Turbo }).Turbo;
 }
 
 /** What {@link connectTurbo} reports. */
@@ -39,11 +46,16 @@ export function connectTurbo(
 
 /** Asks the server for a new `host`: through the closest frame that can reload, or else the page. */
 export function requestRefresh(host: HTMLElement): void {
-  const frame = host.closest<HTMLElement & { reload(): Promise<void> }>("turbo-frame[src]");
-  if (frame) {
+  const frame = host.closest<HTMLElement & { reload?(): Promise<void> }>("turbo-frame[src]");
+  // Without Turbo it is an unknown element.
+  if (frame?.reload) {
     void frame.reload();
     return;
   }
-  const { Turbo } = window as { Turbo?: Turbo };
-  Turbo?.session.refresh(location.href);
+  const Turbo = pageTurbo();
+  // A visit under way renders the page in any case, and ours would cancel it.
+  if (Turbo?.navigator?.currentVisit) return;
+  // Turbo takes a replace visit to the same path for a page refresh. Its own
+  // `session.refresh` does nothing on a page with a `<base>`.
+  Turbo?.visit(location.href, { action: "replace", shouldCacheSnapshot: false });
 }

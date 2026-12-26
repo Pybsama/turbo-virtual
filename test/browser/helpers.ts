@@ -6,6 +6,7 @@ declare global {
   interface Window {
     Turbo: {
       session: { refresh(url: string): void };
+      visit(url: string): void;
       renderStreamMessage(message: string): void;
     };
   }
@@ -19,6 +20,8 @@ export interface ListOptions {
   twin?: boolean;
   footer?: number;
   pageSize?: number;
+  /** Serves the page below the root, with a `<base>` that points at the root. */
+  base?: boolean;
   /** Tags of the list and its rows, without a placeholder template. Default `ul`, `li` and a template. */
   tags?: [list: string, row: string];
 }
@@ -58,6 +61,7 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
     twin,
     footer,
     pageSize,
+    base,
     tags,
   } = options;
   const session = randomUUID();
@@ -76,7 +80,8 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
   if (footer) query.set("footer", String(footer));
   if (pageSize) query.set("pagesize", String(pageSize));
   if (tags) query.set("tags", tags.join(","));
-  await page.goto(`/?${query}`);
+  if (base) query.set("base", "1");
+  await page.goto(`${base ? "/nested/list" : "/"}?${query}`);
   await page.waitForFunction(
     () =>
       window.Turbo !== undefined &&
