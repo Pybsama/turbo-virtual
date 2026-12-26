@@ -1,0 +1,403 @@
+// In-memory fixture server with real Turbo, for the browser tests.
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+
+const PORT = 4600;
+const PAGE_SIZE = 32;
+
+type Kind = "cards" | "thread" | "feed";
+
+const KINDS: Record<Kind, { count: number; estimate: number; anchor: "start" | "end" }> = {
+  cards: { count: 2000, estimate: 88, anchor: "start" },
+  thread: { count: 500, estimate: 180, anchor: "end" },
+  feed: { count: 500, estimate: 180, anchor: "start" },
+};
+
+interface Item {
+  n: number;
+  rev: number;
+}
+
+interface List {
+  kind: Kind;
+  /** Prepended to row ids; keeps the two lists of a twin page apart. */
+  prefix: string;
+  /** Highest row number handed out. */
+  seq: number;
+  items: Item[];
+  /** Filter: only rows whose id contains it are kept. */
+  q: string;
+  delay: number;
+  holding: boolean;
+  held: Array<() => void>;
+  failures: number;
+}
+
+const lists = new Map<string, List>();
+
+function createList(kind: Kind, count = KINDS[kind].count, prefix = ""): List {
+  const items = Array.from({ length: count }, (_, i) => ({ n: i + 1, rev: 0 }));
+  if (kind === "feed") items.reverse();
+  return {
+    kind,
+    prefix,
+    seq: count,
+    items,
+    q: "",
+    delay: 0,
+    holding: false,
+    held: [],
+    failures: 0,
+  };
+}
+
+function listFor(session: string, kind: Kind): List {
+  const name = `${session}/${kind}`;
+  let list = lists.get(name);
+  if (!list) lists.set(name, (list = createList(kind)));
+  return list;
+}
+
+const keyOf = (list: List, item: Item): string => `${list.prefix}row-${item.n}`;
+
+const matching = (list: List, q = list.q): Item[] =>
+  q ? list.items.filter((item) => keyOf(list, item).includes(q)) : list.items;
+
+const keysOf = (list: List, q = list.q): string[] =>
+  matching(list, q).map((item) => keyOf(list, item));
+
+/** Changes with membership and order, not with row content. */
+const versionOf = (keys: string[]): string =>
+  createHash("sha1").update(keys.join("\n")).digest("hex").slice(0, 12);
+
+const escapeHtml = (text: string): string =>
+  text.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
+
+function rowHtml(list: List, item: Item): string {
+  const key = keyOf(list, item);
+  const height = 40 + ((item.n * 7919) % 8) * 45;
+  const style = list.kind === "cards" ? "" : ` style="min-height:${height}px"`;
+  // The input has no value attribute on purpose: a Turbo morph clears it.
+  return (
+    `<li id="${key}" tabindex="0"${style}><b>${key}</b> ` +
+    `<span id="${key}-text" class="t">${list.kind} ${key} rev ${item.rev}</span> ` +
+    `<input aria-label="note"> <button type="button">Menu</button></li>`
+  );
+}
+
+const rowsHtml = (list: List, offset: number, q = list.q): string =>
+  matching(list, q)
+    .slice(offset, offset + PAGE_SIZE)
+    .map((item) => rowHtml(list, item))
+    .join("\n");
+
+interface PageOptions {
+  session: string;
+  kind: Kind;
+  mode: string;
+  scroller: string;
+  twin: boolean;
+  footer: number;
+}
+
+function pageOptions(params: URLSearchParams): PageOptions {
+  return {
+    session: params.get("s") ?? "default",
+    kind: kindOf(params),
+    mode: params.get("mode") ?? "page",
+    scroller: params.get("scroller") ?? "self",
+    twin: params.get("twin") === "1",
+    footer: Number(params.get("footer")) || 0,
+  };
+}
+
+function kindOf(params: URLSearchParams): Kind {
+  const kind = params.get("kind");
+  return kind === "thread" || kind === "feed" ? kind : "cards";
+}
+
+const footerHtml = (height: number, suffix: string): string =>
+  height ? `<div id="footer${suffix}" class="footer" style="height:${height}px">footer</div>` : "";
+
+/** One list, holding its footer when it is its own scroller; `n` is 1, or 2 for the twin page's thread. */
+function hostHtml(options: PageOptions, n: 1 | 2): string {
+  const { session, scroller, footer, twin } = options;
+  const kind = twin ? (n === 1 ? "cards" : "thread") : options.kind;
+  const list = listFor(session, kind);
+  list.prefix = n === 2 ? "t-" : "";
+
+  const suffix = n === 1 ? "" : `-${n}`;
+  const { estimate, anchor } = KINDS[kind];
+  const keys = keysOf(list);
+  const version = versionOf(keys);
+  const offset = anchor === "end" ? Math.max(0, keys.length - PAGE_SIZE) : 0;
+  const query = new URLSearchParams({ s: session, kind });
+  if (list.q) query.set("q", list.q);
+
+  const scrollerAttribute = {
+    outer: ` scroller="#scroller${suffix}"`,
+    window: ` scroller="window"`,
+  }[scroller];
+
+  return `<turbo-virtual-list id="list${suffix}" keys="${escapeHtml(JSON.stringify(keys))}" version="${version}" src="${escapeHtml(`/rows?${query}`)}" page-size="${PAGE_SIZE}" estimate="${estimate}" anchor="${anchor}"${scrollerAttribute ?? ""}>
+<p class="summary">${keys.length} items · ${version}</p>
+<ul id="rows${suffix}" role="list" data-turbo-virtual-list>${rowsHtml(list, offset)}</ul>
+<template data-turbo-virtual-placeholder><li class="placeholder"></li></template>
+${scroller === "self" ? footerHtml(footer, suffix) : ""}</turbo-virtual-list>`;
+}
+
+const frameId = (n: 1 | 2): string => (n === 1 ? "frame" : `frame-${n}`);
+
+function frameHtml(options: PageOptions, n: 1 | 2, content: string): string {
+  const query = new URLSearchParams({
+    s: options.session,
+    kind: options.kind,
+    scroller: options.scroller,
+    list: String(n),
+  });
+  if (options.twin) query.set("twin", "1");
+  if (options.footer) query.set("footer", String(options.footer));
+  const refresh = options.mode === "frame" ? ` refresh="morph"` : "";
+  // Absolute, as Turbo rewrites `src` after a load: a relative one would look changed to a page
+  // morph. Turbo also fetches it on page load, inline content or not; `openList` waits for that.
+  return `<turbo-frame id="${frameId(n)}" src="${escapeHtml(`http://localhost:${PORT}/frame?${query}`)}"${refresh}>${content}</turbo-frame>`;
+}
+
+function sectionHtml(options: PageOptions, n: 1 | 2): string {
+  const host = hostHtml(options, n);
+  const framed = options.mode === "page" ? host : frameHtml(options, n, host);
+  if (options.scroller === "self") return framed;
+
+  const suffix = n === 1 ? "" : `-${n}`;
+  const footer = footerHtml(options.footer, suffix);
+  // Outside the frame, so a frame reload leaves the scroller alone.
+  return options.scroller === "outer"
+    ? `<div id="scroller${suffix}" class="scroller">${framed}${footer}</div>`
+    : `${framed}${footer}`;
+}
+
+function documentHtml(title: string, head: string, body: string): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>${title}</title>
+<link rel="icon" href="data:,">
+${head}
+</head>
+<body>
+${body}
+</body>
+</html>`;
+}
+
+const HEAD = `<meta name="turbo-refresh-method" content="morph">
+<meta name="turbo-refresh-scroll" content="preserve">
+<style>
+  body { font: 14px system-ui; margin: 1rem; }
+  turbo-frame, turbo-virtual-list { display: block; }
+  turbo-virtual-list:not([scroller]), .scroller { height: 600px; overflow-y: auto; }
+  turbo-virtual-list > ul { list-style: none; margin: 0; padding: 0; }
+  li { box-sizing: border-box; padding: 12px; border-bottom: 1px solid #ddd; }
+  .placeholder { background: #f3f3f3; }
+  .summary { margin: 0; padding: 8px 12px; background: #eef; }
+  .footer { background: #fee; }
+</style>
+<script type="module" src="/turbo.js"></script>
+<script type="module" src="/turbo-virtual.js"></script>`;
+
+function fixturePage(params: URLSearchParams): string {
+  const options = pageOptions(params);
+  const sections = sectionHtml(options, 1) + (options.twin ? sectionHtml(options, 2) : "");
+  return documentHtml("turbo-virtual fixture", HEAD, sections);
+}
+
+/** A frame reload's response. No `src`: Turbo rejects a frame that references itself. */
+function fixtureFrame(params: URLSearchParams): string {
+  const options = pageOptions(params);
+  const n = params.get("list") === "2" ? 2 : 1;
+  return `<turbo-frame id="${frameId(n)}">${hostHtml(options, n)}</turbo-frame>`;
+}
+
+function otherPage(params: URLSearchParams): string {
+  const back = escapeHtml(`/?${params}`);
+  return documentHtml("Another page", HEAD, `<p><a href="${back}">Back to the list</a></p>`);
+}
+
+interface AdminReply {
+  count: number;
+  version: string;
+  keys: string[];
+  held: number;
+  html?: string;
+}
+
+class BadRequest extends Error {}
+
+function release(list: List): void {
+  list.holding = false;
+  for (const send of list.held.splice(0)) send();
+}
+
+function indexOf(list: List, id: string | null): number {
+  const index = list.items.findIndex((item) => keyOf(list, item) === id);
+  if (index < 0) throw new BadRequest(`no row ${id}`);
+  return index;
+}
+
+function add(list: List, at: number): string {
+  const item = { n: ++list.seq, rev: 0 };
+  list.items.splice(at, 0, item);
+  return rowHtml(list, item);
+}
+
+/** Applies one operation and answers the list's state afterwards. */
+function admin(params: URLSearchParams): AdminReply {
+  const session = params.get("s") ?? "default";
+  const kind = kindOf(params);
+  let list = listFor(session, kind);
+  const number = (name: string): number => Number(params.get(name));
+  let html: string | undefined;
+
+  const op = params.get("op");
+  switch (op) {
+    case "state":
+      break;
+    case "reset": {
+      release(list);
+      const count = params.has("n") ? number("n") : undefined;
+      list = createList(kind, count, list.prefix);
+      lists.set(`${session}/${kind}`, list);
+      break;
+    }
+    case "move":
+      list.items.splice(number("to"), 0, ...list.items.splice(number("from"), 1));
+      break;
+    case "remove":
+      list.items.splice(indexOf(list, params.get("id")), 1);
+      break;
+    case "empty":
+      list.items = [];
+      break;
+    case "bump": {
+      const item = list.items[indexOf(list, params.get("id"))]!;
+      item.rev++;
+      html = rowHtml(list, item);
+      break;
+    }
+    case "append":
+      html = add(list, list.items.length);
+      break;
+    case "prepend":
+      html = add(list, 0);
+      break;
+    case "insert":
+      html = add(
+        list,
+        params.has("before")
+          ? indexOf(list, params.get("before"))
+          : indexOf(list, params.get("after")) + 1,
+      );
+      break;
+    case "delay":
+      list.delay = number("ms");
+      break;
+    case "hold":
+      list.holding = true;
+      break;
+    case "release":
+      release(list);
+      break;
+    case "fail":
+      list.failures = number("count");
+      break;
+    case "filter":
+      list.q = params.get("q") ?? "";
+      break;
+    default:
+      throw new BadRequest(`unknown op ${op}`);
+  }
+
+  const keys = keysOf(list);
+  return { count: keys.length, version: versionOf(keys), keys, held: list.held.length, html };
+}
+
+/** Answers a page of rows, built now even when sending is delayed or held. */
+function rows(params: URLSearchParams, response: ServerResponse): void {
+  const list = listFor(params.get("s") ?? "default", kindOf(params));
+  const q = params.get("q") ?? "";
+  let status = 200;
+  let body = "";
+  const headers: Record<string, string> = {};
+
+  if (list.failures > 0) {
+    list.failures--;
+    status = 500;
+  } else {
+    body = rowsHtml(list, Number(params.get("offset")) || 0, q);
+    headers["X-Turbo-Virtual-Version"] = versionOf(keysOf(list, q));
+  }
+
+  const respond = () => {
+    // The client may have aborted while the response waited.
+    if (!response.destroyed) send(response, status, body, "text/html", headers);
+  };
+  if (list.holding) list.held.push(respond);
+  else if (list.delay) setTimeout(respond, list.delay);
+  else respond();
+}
+
+function send(
+  response: ServerResponse,
+  status: number,
+  body: string,
+  type: string,
+  headers: Record<string, string> = {},
+): void {
+  response.writeHead(status, {
+    "Content-Type": `${type}; charset=utf-8`,
+    "Cache-Control": "no-store",
+    ...headers,
+  });
+  response.end(body);
+}
+
+const scripts: Record<string, URL> = {
+  "/turbo.js": new URL(
+    "../../node_modules/@hotwired/turbo/dist/turbo.es2017-esm.js",
+    import.meta.url,
+  ),
+  "/turbo-virtual.js": new URL("../../dist/turbo-virtual.bundle.js", import.meta.url),
+};
+
+async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  const url = new URL(request.url ?? "/", "http://localhost");
+  const params = url.searchParams;
+  const script = scripts[url.pathname];
+  // Read per request: the build may run after the server has started.
+  if (script) return send(response, 200, await readFile(script, "utf8"), "text/javascript");
+
+  switch (url.pathname) {
+    case "/":
+      return send(response, 200, fixturePage(params), "text/html");
+    case "/frame":
+      return send(response, 200, fixtureFrame(params), "text/html");
+    case "/other":
+      return send(response, 200, otherPage(params), "text/html");
+    case "/rows":
+      return rows(params, response);
+    case "/admin":
+      return send(response, 200, JSON.stringify(admin(params)), "application/json");
+    default:
+      return send(response, 404, "not found", "text/plain");
+  }
+}
+
+createServer((request, response) => {
+  handle(request, response).catch((error: unknown) => {
+    const status = error instanceof BadRequest ? 400 : 500;
+    if (status === 500) console.error(error);
+    send(response, status, String(error), "text/plain");
+  });
+}).listen(PORT);

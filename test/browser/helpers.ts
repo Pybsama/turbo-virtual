@@ -1,0 +1,254 @@
+import { randomUUID } from "node:crypto";
+import { expect, type Locator, type Page } from "@playwright/test";
+
+declare global {
+  interface Window {
+    Turbo: {
+      session: { refresh(url: string): void };
+      renderStreamMessage(message: string): void;
+    };
+  }
+}
+
+export interface ListOptions {
+  kind?: "cards" | "thread" | "feed";
+  mode?: "page" | "frame" | "frame-replace";
+  n?: number;
+  scroller?: "self" | "outer" | "window";
+  twin?: boolean;
+  footer?: number;
+}
+
+export interface AdminReply {
+  count: number;
+  version: string;
+  /** Row ids in server order. */
+  keys: string[];
+  /** `/rows` responses built and waiting. */
+  held: number;
+  html?: string;
+}
+
+export interface Fixture {
+  /** The `turbo-virtual-list` element. */
+  list: Locator;
+  row(key: string): Locator;
+  /** Operates on the fixture's kind; pass `kind` to reach the other list of a twin page. */
+  admin(op: string, params?: Record<string, string | number>): Promise<AdminReply>;
+  /** Default `how`: `frame.reload()` when the list is in a frame, else `Turbo.session.refresh`. */
+  refresh(times?: number, how?: "frame" | "page"): Promise<void>;
+  /** `Turbo.renderStreamMessage`; used here only to morph-replace the host. */
+  stream(action: string, target: string, html?: string, attributes?: string): Promise<void>;
+  /** Polls until the server has built `n` `/rows` responses from its current state. */
+  heldRequests(n: number): Promise<void>;
+  /** The host's keys equal the server's order. */
+  expectKeysMatchServer(): Promise<void>;
+}
+
+export async function openList(page: Page, options: ListOptions = {}): Promise<Fixture> {
+  const { kind = "cards", mode = "page", n, scroller = "self", twin, footer } = options;
+  const session = randomUUID();
+
+  const admin: Fixture["admin"] = async (op, params = {}) => {
+    const query = new URLSearchParams({ s: session, kind, op });
+    for (const [name, value] of Object.entries(params)) query.set(name, String(value));
+    const response = await page.request.get(`/admin?${query}`);
+    if (!response.ok()) throw new Error(`admin ${op}: ${await response.text()}`);
+    return (await response.json()) as AdminReply;
+  };
+  if (n !== undefined) await admin("reset", { n });
+
+  const query = new URLSearchParams({ s: session, kind, mode, scroller });
+  if (twin) query.set("twin", "1");
+  if (footer) query.set("footer", String(footer));
+  await page.goto(`/?${query}`);
+  await page.waitForFunction(
+    () =>
+      window.Turbo !== undefined &&
+      customElements.get("turbo-virtual-list") !== undefined &&
+      // Frames load once on connect; until then the list is about to be replaced.
+      !document.querySelector("turbo-frame[src]:not([complete])"),
+  );
+
+  const list = page.locator("#list");
+
+  return {
+    list,
+    row: (key) => page.locator(`[id="${key}"]`),
+    admin,
+
+    async refresh(times = 1, how) {
+      await list.evaluate(
+        async (host, [times, how]) => {
+          const own = host.closest("turbo-frame") as
+            | (HTMLElement & { reload(): Promise<void> })
+            | null;
+          const next = (target: EventTarget, type: string) =>
+            new Promise<void>((resolve) => {
+              const listener = (event: Event) => {
+                // Nested frames bubble their events through this one.
+                if (target !== document && event.target !== target) return;
+                target.removeEventListener(type, listener);
+                resolve();
+              };
+              target.addEventListener(type, listener);
+            });
+
+          if (how === "frame" || (how === null && own)) {
+            if (!own) throw new Error("the list is not in a frame");
+            // Not reload()'s promise: a superseded reload never settles it reliably.
+            const loaded = next(own, "turbo:frame-load");
+            for (let i = 0; i < times; i++) void own.reload();
+            await loaded;
+          } else {
+            // A page morph reloads these frames instead of morphing them.
+            const frames = [...document.querySelectorAll('turbo-frame[src][refresh="morph"]')];
+            const done = [
+              next(document, "turbo:load"),
+              ...frames.map((frame) => next(frame, "turbo:frame-load")),
+            ];
+            for (let i = 0; i < times; i++) window.Turbo.session.refresh(location.href);
+            await Promise.all(done);
+          }
+        },
+        [times, how ?? null] as const,
+      );
+    },
+
+    async stream(action, target, html = "", attributes = "") {
+      await page.evaluate(
+        (message) => window.Turbo.renderStreamMessage(message),
+        `<turbo-stream action="${action}" target="${target}" ${attributes}><template>${html}</template></turbo-stream>`,
+      );
+      // A stream element removes itself once it has rendered.
+      await page.waitForFunction(() => !document.querySelector("turbo-stream"));
+    },
+
+    async heldRequests(count) {
+      await expect.poll(async () => (await admin("state")).held).toBe(count);
+    },
+
+    async expectKeysMatchServer() {
+      const { keys } = await admin("state");
+      await expect
+        .poll(async () => JSON.parse((await list.getAttribute("keys")) ?? "null") as unknown)
+        .toEqual(keys);
+    },
+  };
+}
+
+interface MountedRow {
+  key: string;
+  top: number;
+  bottom: number;
+}
+
+interface Measurement {
+  /** Edges of the scroller's visible area, in client coordinates. */
+  top: number;
+  bottom: number;
+  rows: MountedRow[];
+}
+
+/** Reads the list from the DOM alone, so it does not depend on the element's own record. */
+function measure(page: Page, listId: string): Promise<Measurement> {
+  return page.evaluate((listId) => {
+    const host = document.getElementById(listId)!;
+    const scroller = host.getAttribute("scroller");
+    let top = 0;
+    let bottom = window.innerHeight;
+    if (scroller !== "window") {
+      const box = scroller === null ? host : host.closest(scroller)!;
+      top = box.getBoundingClientRect().top + box.clientTop;
+      bottom = top + box.clientHeight;
+    }
+    const keys = JSON.parse(host.getAttribute("keys") ?? "[]") as string[];
+    const list = host.querySelector(":scope > [data-turbo-virtual-list]")!;
+    const rows = [...list.children].map((row) => {
+      const rect = row.getBoundingClientRect();
+      // Placeholders have no id; their position names them.
+      const key = row.id || (keys[Number(row.getAttribute("data-index") ?? NaN)] ?? "");
+      return { key, top: rect.top, bottom: rect.bottom };
+    });
+    return { top, bottom, rows };
+  }, listId);
+}
+
+/** Top visible row (real or placeholder) and its distance in px above the scroller's top edge. */
+export async function place(
+  page: Page,
+  listId = "list",
+): Promise<{ key: string; offset: number } | null> {
+  const { top, bottom, rows } = await measure(page, listId);
+  // Half a pixel of tolerance for a row that ends exactly at the edge.
+  const row = rows.find((candidate) => candidate.bottom > top + 0.5 && candidate.top < bottom);
+  return row ? { key: row.key, offset: top - row.top } : null;
+}
+
+/** Polls `place` until key matches and offset is within 1 px. */
+export async function expectPlace(
+  page: Page,
+  key: string,
+  offset: number,
+  listId = "list",
+): Promise<void> {
+  await expect
+    .poll(async () => {
+      const actual = await place(page, listId);
+      const near = actual?.key === key && Math.abs(actual.offset - offset) <= 1;
+      return near ? { key, offset } : actual;
+    })
+    .toEqual({ key, offset });
+}
+
+/** Keys of the rows in the DOM, placeholders included, in DOM order. */
+export async function mountedKeys(page: Page, listId = "list"): Promise<string[]> {
+  return (await measure(page, listId)).rows.map((row) => row.key);
+}
+
+/** Scrolls so the list's last row meets the bottom of the viewport, and waits for that row to be real. */
+export async function toEnd(page: Page, listId = "list"): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate((listId) => {
+        const host = document.getElementById(listId)!;
+        const selector = host.getAttribute("scroller");
+        const element =
+          selector === "window"
+            ? null
+            : selector === null
+              ? host
+              : host.closest<HTMLElement>(selector)!;
+        const scroller = element ?? document.scrollingElement!;
+        const bottom = element
+          ? element.getBoundingClientRect().top + element.clientTop + element.clientHeight
+          : window.innerHeight;
+
+        const keys = JSON.parse(host.getAttribute("keys") ?? "[]") as string[];
+        const list = host.querySelector(":scope > [data-turbo-virtual-list]")!;
+        const last = document.getElementById(keys.at(-1) ?? "");
+        const delta = (last ?? list).getBoundingClientRect().bottom - bottom;
+        // A short list cannot reach the bottom edge from above.
+        const there = Math.abs(delta) <= 1 || (delta < 0 && scroller.scrollTop === 0);
+        if (last && there) return "at end";
+        scroller.scrollTop += delta;
+        return last ? `${delta}px away` : "last row not mounted";
+      }, listId),
+    )
+    .toBe("at end");
+}
+
+/** Counts `GET /rows` requests made while `action` runs. */
+export async function rowRequests(page: Page, action: () => Promise<void>): Promise<number> {
+  let count = 0;
+  const listener = (request: { url(): string }) => {
+    if (new URL(request.url()).pathname === "/rows") count++;
+  };
+  page.on("request", listener);
+  try {
+    await action();
+  } finally {
+    page.off("request", listener);
+  }
+  return count;
+}

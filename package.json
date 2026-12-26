@@ -1,0 +1,41 @@
+{
+  "name": "turbo-virtual",
+  "version": "0.1.0",
+  "description": "A custom element that windows long server-rendered lists under Hotwire Turbo",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": true,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./bundle": "./dist/turbo-virtual.bundle.js"
+  },
+  "scripts": {
+    "build": "node scripts/build.ts",
+    "lint": "oxlint",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "typecheck": "tsc --noEmit",
+    "test:unit": "vitest run",
+    "test:browser": "playwright test",
+    "check": "npm run lint && npm run format:check && npm run typecheck && npm run build && npm run test:unit && npm run test:browser"
+  },
+  "dependencies": {
+    "@tanstack/virtual-core": "~3.22.2"
+  },
+  "devDependencies": {
+    "@hotwired/turbo": "8.0.23",
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^24.19.5",
+    "esbuild": "^0.28.2",
+    "oxfmt": "^0.84.0",
+    "oxlint": "^1.99.0",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
