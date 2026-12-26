@@ -1,10 +1,12 @@
 // Tests what is in `dist/`: run `npm run build` first, as `npm run check` does.
-import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { expect, test } from "vitest";
 
-const dist = fileURLToPath(new URL("../dist/", import.meta.url));
+const root = fileURLToPath(new URL("../", import.meta.url));
+const dist = `${root}dist/`;
 
 const read = (file: string) => readFile(dist + file, "utf8");
 
@@ -52,4 +54,27 @@ test("the types cover the element and its page source", async () => {
   ]);
   // Such as `export *` or an exported declaration.
   expect(types.replaceAll(lists, "")).not.toMatch(/\bexport\b/);
+});
+
+test("the bundle carries the license of virtual-core, and so does the package", async () => {
+  const license = await readFile(`${root}node_modules/@tanstack/virtual-core/LICENSE`, "utf8");
+  expect(license).toContain("Tanner Linsley");
+  expect(await read("turbo-virtual.bundle.js")).toContain(license.trim());
+  expect(await readFile(`${root}THIRD-PARTY-NOTICES.txt`, "utf8")).toContain(license.trim());
+
+  const packed = execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  expect(packed).toContain('"THIRD-PARTY-NOTICES.txt"');
+});
+
+test("the types import each other as .js files", async () => {
+  const files = (await readdir(dist)).filter((file) => file.endsWith(".d.ts"));
+  const sources = await Promise.all(files.map(read));
+  const specifiers = sources.flatMap((source) =>
+    [...source.matchAll(/(?:from |import\()"(\.[^"]*)"/g)].map(([, specifier]) => specifier!),
+  );
+  expect(specifiers).not.toHaveLength(0);
+  expect(specifiers.filter((specifier) => !specifier.endsWith(".js"))).toEqual([]);
 });

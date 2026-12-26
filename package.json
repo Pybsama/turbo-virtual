@@ -4,7 +4,8 @@
   "description": "A custom element that windows long server-rendered lists under Hotwire Turbo",
   "license": "MIT",
   "files": [
-    "dist"
+    "dist",
+    "THIRD-PARTY-NOTICES.txt"
   ],
   "type": "module",
   "sideEffects": true,
@@ -30,7 +31,7 @@
     "check": "npm run lint && npm run format:check && npm run typecheck && npm run build && npm run test:unit && npm run test:browser"
   },
   "dependencies": {
-    "@tanstack/virtual-core": "~3.22.2"
+    "@tanstack/virtual-core": "3.22.2"
   },
   "devDependencies": {
     "@hotwired/turbo": "8.0.23",

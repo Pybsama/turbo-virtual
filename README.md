@@ -31,7 +31,7 @@ There are two builds, both ES modules:
 
 | Import                 | File                           | For                                                                                        |
 | ---------------------- | ------------------------------ | ------------------------------------------------------------------------------------------ |
-| `turbo-virtual`        | `dist/index.js`                | Bundlers. Imports `@tanstack/virtual-core`, which npm installs along with it.              |
+| `turbo-virtual`        | `dist/index.js`                | Bundlers. Imports `@tanstack/virtual-core` 3.22.2, which npm installs along with it.       |
 | `turbo-virtual/bundle` | `dist/turbo-virtual.bundle.js` | Browsers without a bundler, for example with an import map. One file that imports nothing. |
 
 The package does not import Turbo. It uses `window.Turbo`, which Turbo sets itself.
@@ -263,4 +263,4 @@ npm run check
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). `dist/turbo-virtual.bundle.js` includes `@tanstack/virtual-core`, also under the MIT license; see [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
