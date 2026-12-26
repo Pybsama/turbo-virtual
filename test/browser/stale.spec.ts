@@ -593,6 +593,109 @@ for (const [name, { mode, path, start }] of Object.entries(brokenOff)) {
   });
 }
 
+/** Longer than Turbo is given to go on once nothing tells what it does. */
+const PATIENCE = 11_000;
+/** The same for the browser to load a page. */
+const LOAD_PATIENCE = 61_000;
+
+test("a stale list is refreshed after a visit that is a download", async ({ page }) => {
+  await page.clock.install();
+  const fixture = await openList(page);
+  await watch(page);
+  const downloaded = page.waitForEvent("download");
+  await page.evaluate(() => window.Turbo.visit("/export"));
+  await downloaded;
+  const version = await goStale(page, fixture);
+  await page.clock.fastForward(LOAD_PATIENCE);
+  await expect(fixture.list).toHaveAttribute("version", version);
+});
+
+test("a stale list is refreshed after a failed visit that the application handles", async ({
+  page,
+}) => {
+  const fixture = await openList(page);
+  await watch(page);
+  await page.route(
+    (url) => url.pathname === "/other",
+    (route) => route.abort(),
+  );
+  await page.evaluate(() => {
+    document.addEventListener("turbo:fetch-request-error", (event) => event.preventDefault());
+    window.Turbo.visit("/other");
+  });
+  await expect.poll(() => errors.length).toBe(1);
+  errors.length = 0;
+  const version = await goStale(page, fixture);
+  await expect(fixture.list).toHaveAttribute("version", version);
+});
+
+test("a stale list is refreshed when Turbo fails to render a visit", async ({ page }) => {
+  await page.clock.install();
+  const fixture = await openList(page);
+  await watch(page);
+  await page.evaluate(() => {
+    document.addEventListener(
+      "turbo:before-render",
+      ({ detail }) => {
+        detail.render = () => {
+          throw new Error("no render");
+        };
+      },
+      { once: true },
+    );
+    window.Turbo.visit(location.href, { action: "replace" });
+  });
+  await expect.poll(() => errors.length).toBe(1);
+  errors.length = 0;
+  const version = await goStale(page, fixture);
+  await page.clock.fastForward(PATIENCE);
+  await expect(fixture.list).toHaveAttribute("version", version);
+});
+
+test("a refresh does not keep the reader from a page that Turbo cannot fetch", async ({ page }) => {
+  const fixture = await openList(page);
+  await watch(page);
+  const requests = refreshRequests(page);
+  let fail = () => {};
+  const failed = new Promise<void>((resolve) => (fail = resolve));
+  // Turbo's request fails, and the browser then loads the page itself.
+  await page.route(
+    (url) => url.pathname === "/other",
+    async (route) => {
+      if (route.request().isNavigationRequest()) return route.continue();
+      await failed;
+      return route.abort();
+    },
+  );
+  await page.evaluate(() => window.Turbo.visit("/other"));
+  await goStale(page, fixture);
+  fail();
+  await expect(page.getByRole("link", { name: "Back to the list" })).toBeVisible();
+  expect(requests).toEqual(["/other", "/other"]);
+  // Turbo's, for the request that failed. It can be lost with the page.
+  expect(errors.length).toBeLessThanOrEqual(1);
+  errors.length = 0;
+});
+
+test("a reveal does not wait for a busy Turbo without end", async ({ page }) => {
+  await page.clock.install();
+  const fixture = await openList(page);
+  await watch(page);
+  const requests = refreshRequests(page);
+  const { held, release } = await holdNext(page, "/other");
+  await page.evaluate(() => window.Turbo.visit("/other"));
+  await held;
+  await fixture.admin("move", { from: 264, to: 270 });
+  const log = revealLog(page);
+  await expect.poll(() => seen(page)).toEqual([STALE_VERSION]);
+  await page.clock.fastForward(PATIENCE);
+  expect(await log).toEqual(["stale", "null"]);
+  // The visit is not disturbed.
+  release();
+  await expect(page.getByRole("link", { name: "Back to the list" })).toBeVisible();
+  expect(requests).toEqual(["/other"]);
+});
+
 test("a refresh waits until a rejected form is rendered", async ({ page }) => {
   const fixture = await openList(page);
   await watch(page);

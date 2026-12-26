@@ -99,7 +99,7 @@ export class TurboVirtualListElement extends HTMLElement {
    * same scroller), a new `src`. By then the list may already have scrolled. When the
    * row's page shows that the list is stale, the refresh comes first, and the answer is
    * by the new order: the row where it is now, or null when it is gone. Null too when
-   * `turbo-virtual:stale` is canceled or the refresh does not help.
+   * `turbo-virtual:stale` is canceled, or the refresh does not help or takes over 10 s.
    */
   reveal(key: string, options: RevealOptions = {}): Promise<HTMLElement | null> {
     if (!this.#running || !this.#keys.has(key)) return Promise.resolve(null);
@@ -218,7 +218,7 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#keys = keys;
     this.#pins = new PinnedRows(list, pin);
     this.#httpSource = src;
-    const staleList = (this.#staleList = new StaleList(this));
+    const staleList = (this.#staleList = new StaleList(this, () => this.#render()));
     const pages = (this.#pages = new RowPages({
       source: { load: (...request) => this.#loadPage(...request) },
       pageSize: this.#number("page-size", 32),

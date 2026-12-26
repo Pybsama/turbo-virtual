@@ -454,6 +454,10 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
       return send(response, 200, fixtureFrame(params), "text/html");
     case "/other":
       return send(response, 200, otherPage(params), "text/html");
+    case "/export":
+      return send(response, 200, "a,b", "text/csv", {
+        "Content-Disposition": "attachment; filename=rows.csv",
+      });
     case "/submit":
       return submit(params, response);
     case "/rows":

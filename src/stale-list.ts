@@ -1,6 +1,9 @@
 import { reportStale, type StaleDetail } from "./events.ts";
 import { requestRefresh } from "./turbo-adapter.ts";
 
+/** Ms after which nobody should wait for a refresh any longer. */
+const PATIENCE = 10_000;
+
 /**
  * Has a list refreshed that is out of date: once, and not before Turbo is idle. A refresh
  * that something cancels does not count, unlike one that fails or does not help.
@@ -13,18 +16,31 @@ export class StaleList {
    */
   #refresh: "none" | "undecided" | "owed" | AbortSignal = "none";
 
-  constructor(host: HTMLElement) {
+  /** Whether the refresh takes so long that it may never come. */
+  #isOverdue = false;
+  readonly #onOverdue: () => void;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+
+  /** @param onOverdue - Called when a refresh is no longer to be waited for. */
+  constructor(host: HTMLElement, onOverdue: () => void) {
     this.#host = host;
+    this.#onOverdue = onOverdue;
   }
 
-  /** Whether a refresh is to come for the list being out of date. */
+  /** Whether a refresh is to come soon for the list being out of date. */
   get isBeingRefreshed(): boolean {
-    return this.#refresh !== "none";
+    return this.#refresh !== "none" && !this.#isOverdue;
   }
 
   /** Call when the list is found out of date. Refreshes it unless a listener cancels that. */
   found(detail: StaleDetail): void {
     this.#refresh = "undecided";
+    this.#isOverdue = false;
+    clearTimeout(this.#timer);
+    this.#timer = setTimeout(() => {
+      this.#isOverdue = true;
+      this.#onOverdue();
+    }, PATIENCE);
     if (reportStale(this.#host, detail)) this.#request();
     else this.#refresh = "none";
   }

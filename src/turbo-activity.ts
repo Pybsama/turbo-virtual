@@ -5,6 +5,18 @@ import type {
   TurboGlobal,
 } from "@hotwired/turbo";
 
+/**
+ * Ms that something may take when no event is sure to follow. Too short a time can cut a
+ * slow visit off; without any, a stale list would wait for the reader's next visit.
+ */
+const PATIENCE = 10_000;
+
+/**
+ * The same for a page that the browser loads in place of Turbo. A refresh before it is
+ * there can fail in WebKit, and Turbo would then load the old page again.
+ */
+const LOAD_PATIENCE = 60_000;
+
 /** `window.Turbo`, when the page runs Turbo. */
 export function pageTurbo(): TurboGlobal | undefined {
   return typeof Turbo === "undefined" ? undefined : Turbo;
@@ -45,12 +57,23 @@ class TurboActivity {
       const { target, detail } = event;
       this.#responses.set(detail.fetchResponse, event);
       const end = target === document.documentElement ? this.#visitEnd() : this.#frameEnd(target);
-      // Turbo stops without an event when the body breaks off.
-      detail.fetchResponse.responseHTML.catch(end);
+      // Turbo stops without an event when the body breaks off, or rendering it fails.
+      detail.fetchResponse.responseHTML.then(() => {
+        // Turbo leaves anything else to the browser; see `turbo:reload`.
+        if (detail.fetchResponse.isHTML) endLater(end);
+      }, end);
       // Such as a stream, which Turbo renders without ending the visit.
       afterDispatch(() => event.defaultPrevented && end());
     });
-    on("turbo:fetch-request-error", ({ target }) => this.#frameEnd(target)());
+    on("turbo:fetch-request-error", (event) => {
+      this.#frameEnd(event.target)();
+      if (event.target !== document.documentElement) return;
+      const end = this.#visitEnd();
+      // Or else Turbo has the browser load the page.
+      afterDispatch(() => event.defaultPrevented && end());
+    });
+    // The page is about to go, unless what the browser loads is a download.
+    on("turbo:reload", () => endLater(this.#visitEnd(), LOAD_PATIENCE));
     on("turbo:frame-missing", ({ target }) => {
       this.#frameEnd(target)();
       this.#answerRendered();
@@ -68,7 +91,9 @@ class TurboActivity {
       // It takes the place of whatever the page was doing.
       this.#isAnswered = false;
       this.#unconfirmed = null;
-      signal?.addEventListener("abort", this.#visitEnd());
+      if (signal) signal.addEventListener("abort", this.#visitEnd());
+      // It has its response, and nothing tells when it is canceled.
+      else endLater(this.#visitEnd());
     });
     on("turbo:load", () => this.#visitEnd()());
 
@@ -183,7 +208,7 @@ class TurboActivity {
     this.#isAnswered = true;
     const rendered = () => this.#answerRendered();
     // Turbo ignores an empty answer, and gives up on one that breaks off.
-    response.responseHTML.then((html) => html || rendered(), rendered);
+    response.responseHTML.then((html) => (html ? endLater(rendered) : rendered()), rendered);
   }
 
   #answerRendered(): void {
@@ -215,6 +240,11 @@ class TurboActivity {
 function afterDispatch(action: () => void): void {
   // Turbo dispatches from a script, which microtasks wait for.
   queueMicrotask(action);
+}
+
+/** Runs `end` in case nothing else does. */
+function endLater(end: () => void, patience = PATIENCE): void {
+  setTimeout(end, patience);
 }
 
 function isFrame(target: EventTarget | null): target is FrameElement {
