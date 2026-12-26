@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-element.ts";
-import { expectPlace, goTo, openList, place } from "./helpers.ts";
+import { expectPlace, goTo, openList, place, toEnd } from "./helpers.ts";
 
 type RevealOptions = Parameters<TurboVirtualListElement["reveal"]>[1];
 
@@ -32,41 +32,30 @@ async function wheelAway(page: Page): Promise<void> {
     .toBeGreaterThan(900);
 }
 
-/**
- * Hides the list until resize observers have seen it without a height, then shows it.
- * That is within a frame; `long` also waits for the browser to take focus away and for
- * virtual-core to read the offset once more, 150 ms after the last scroll.
- */
-async function hideAndShow(page: Page, long: boolean): Promise<void> {
-  await page.locator("#list").evaluate(async (host, long) => {
-    // Created after the element's own observers, so it is called after them.
-    const height = (matches: (height: number) => boolean) =>
-      new Promise<void>((resolve) => {
+/** Sets the list's `display` and waits until resize observers have seen the result. */
+const setDisplay = (page: Page, display: "none" | "", scrollBy = 0) =>
+  page.locator("#list").evaluate(
+    async (host, [display, scrollBy]) => {
+      if (scrollBy !== 0) {
+        const scrolled = new Promise((resolve) => {
+          host.addEventListener("scroll", resolve, { once: true });
+        });
+        host.scrollTop += scrollBy;
+        await scrolled;
+      }
+      host.style.display = display;
+      await new Promise<void>((resolve) => {
+        // Created after the element's own observers, so it is called after them.
         const observer = new ResizeObserver(() => {
-          if (!matches(host.clientHeight)) return;
+          if ((host.clientHeight === 0) !== (display === "none")) return;
           observer.disconnect();
           resolve();
         });
         observer.observe(host);
       });
-    if (long) {
-      await new Promise((resolve) => {
-        host.addEventListener("scroll", resolve, { once: true });
-        host.scrollTop += 1;
-      });
-    }
-    // Starts after virtual-core's own timer, so it also ends after it.
-    const read = new Promise((resolve) => setTimeout(resolve, 150));
-    host.style.display = "none";
-    await height((px) => px === 0);
-    if (long) {
-      await read;
-      while (document.activeElement !== document.body) await new Promise(requestAnimationFrame);
-    }
-    host.style.display = "";
-    await height((px) => px > 0);
-  }, long);
-}
+    },
+    [display, scrollBy] as const,
+  );
 
 test("reveal resolves with the mounted row at the top", async ({ page }) => {
   await openList(page);
@@ -258,6 +247,63 @@ test("a reveal resolves null when its page fails or lacks the row", async ({ pag
   expect(await reveal(page, "row-1500")).toBeNull();
 });
 
+test("a reveal finds a row that is held although its page failed", async ({ page }) => {
+  const { admin, row } = await openList(page, { kind: "thread" });
+  await expect(row("row-500")).toBeInViewport();
+  await admin("fail", { count: 1 });
+  // On the same page as row-475, which the server rendered inline.
+  expect(await reveal(page, "row-460")).toBeNull();
+  await toEnd(page);
+  await expect(row("row-475")).not.toBeAttached();
+
+  expect(await reveal(page, "row-475", { focus: true })).toMatchObject({ id: "row-475" });
+  await expect(row("row-475")).toBeFocused();
+  await expectPlace(page, "row-475", 0);
+});
+
+test("a reveal in the same task as a scroll is not canceled by it", async ({ page }) => {
+  const { list } = await openList(page);
+  const id = await list.evaluate(async (host: TurboVirtualListElement) => {
+    host.scrollTop += 50;
+    return (await host.reveal("row-900"))?.id;
+  });
+  expect(id).toBe("row-900");
+  await expectPlace(page, "row-900", 0);
+});
+
+for (const hidden of [false, true]) {
+  const name = hidden ? "a reveal in a list hidden after" : "a reveal after";
+  test(`${name} a little scrolling is not canceled by it`, async ({ page }) => {
+    const { list } = await openList(page);
+    await list.hover({ position: { x: 5, y: 300 } });
+    // In the page, as rendering once the scrolling has ended would hide the mistake.
+    await list.evaluate((host: TurboVirtualListElement, hidden) => {
+      const revealed = new Promise<string | undefined>((resolve) => {
+        const listener = async () => {
+          if (host.scrollTop < 30) return;
+          host.removeEventListener("scroll", listener);
+          if (hidden) host.style.display = "none";
+          const row = host.reveal("row-900");
+          host.style.display = "";
+          resolve((await row)?.id);
+        };
+        host.addEventListener("scroll", listener);
+      });
+      Object.assign(window, { revealed });
+    }, hidden);
+    for (let step = 1; step <= 3; step++) {
+      await page.mouse.wheel(0, 10);
+      // One event for each step: only the first makes the element render.
+      if (step < 3) {
+        await expect.poll(() => list.evaluate((host) => host.scrollTop)).toBe(step * 10);
+      }
+    }
+    const id = await page.evaluate(() => (window as unknown as { revealed: unknown }).revealed);
+    expect(id).toBe("row-900");
+    await expectPlace(page, "row-900", 0);
+  });
+}
+
 test("a reveal waits for a hidden list to be shown", async ({ page }) => {
   const { list } = await openList(page);
   await list.evaluate((host) => {
@@ -291,6 +337,8 @@ for (const [where, long] of [
   test(`a hidden list keeps its pinned editor: ${where}, ${long ? "long" : "briefly"}`, async ({
     page,
   }) => {
+    // Time still passes by itself; this allows skipping ahead.
+    if (long) await page.clock.install();
     const { row } = await openList(page);
     await goTo(page, "row-264", 30);
     const input = row("row-265").locator("input");
@@ -301,7 +349,14 @@ for (const [where, long] of [
     await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
     const before = (await place(page))!;
 
-    await hideAndShow(page, long);
+    // Hidden while virtual-core still has to read the offset once more, which it does
+    // some time after a scroll.
+    await setDisplay(page, "none", long ? 1 : 0);
+    if (long) {
+      await page.clock.runFor(10_000);
+      await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("BODY");
+    }
+    await setDisplay(page, "");
     await expectPlace(page, before.key, before.offset + (long ? 1 : 0));
     // Renders again, by which time hiding has taken the focus.
     await page.locator("#list").evaluate((host) => {

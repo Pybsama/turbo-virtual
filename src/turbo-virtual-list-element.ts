@@ -50,7 +50,7 @@ export class TurboVirtualListElement extends HTMLElement {
   #place = new PlaceKeeper();
   /** Under way until settled; until then its row is the pending place. */
   #reveal: Reveal | null = null;
-  /** Where our last scroll or render left the scroller. */
+  /** Where the scroller was when we last scrolled, rendered or noticed a scroll. */
   #settledAt = 0;
   /** Whether virtual-core has scrolled while hidden, which a scroller ignores. */
   #scrollOwed = false;
@@ -88,6 +88,10 @@ export class TurboVirtualListElement extends HTMLElement {
    */
   reveal(key: string, options: RevealOptions = {}): Promise<HTMLElement | null> {
     if (!this.#running || !this.#keys.has(key)) return Promise.resolve(null);
+    // Or scrolling from before this call would read as the reader taking over.
+    if (this.#virtualizer && !this.#isHidden() && this.#noticeScroll(this.#virtualizer)) {
+      this.#reportOffset();
+    }
     this.#release();
     const reveal = new Reveal(key, options);
     this.#reveal = reveal;
@@ -432,12 +436,15 @@ export class TurboVirtualListElement extends HTMLElement {
 
   // ---- Place ---------------------------------------------------------------
 
-  /** Notes, and answers, whether someone else has scrolled since we last did. */
+  /** Notes, and answers, whether someone else has scrolled since this was last noted. */
   #noticeScroll(virtualizer: ListVirtualizer): boolean {
     // An event for our own scrolling can come after the next resize: the end has
     // then moved, but the reader has not.
     const moved = Math.abs(this.#scroller.scrollTop - this.#settledAt) > 1;
-    if (moved) this.#release();
+    if (moved) {
+      this.#release();
+      this.#settledAt = this.#scroller.scrollTop;
+    }
     this.#place.lastAtEdge = this.#isAtEdge(virtualizer) || (this.#place.lastAtEdge && !moved);
     return moved;
   }

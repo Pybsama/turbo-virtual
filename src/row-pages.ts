@@ -42,8 +42,9 @@ export class RowPages {
     return this.#loader.pending > 0;
   }
 
-  /** Whether a row's page has failed, or came without the row. */
+  /** Whether there is no HTML for a row, as its page has failed or came without it. */
   unavailable(key: string): boolean {
+    if (this.#cache.get(key) !== undefined) return false;
     return this.#missing.has(key) || this.#loader.failedAt(this.#pageOf(this.#keys.indexOf(key)));
   }
 
