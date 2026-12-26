@@ -42,14 +42,17 @@ class TurboActivity {
       else if (target === document.documentElement) this.#visitSignal = signal;
     });
     on("turbo:before-fetch-response", (event) => {
-      this.#responses.set(event.detail.fetchResponse, event);
-      if (event.target !== document.documentElement) return;
+      const { target, detail } = event;
+      this.#responses.set(detail.fetchResponse, event);
+      const end = target === document.documentElement ? this.#visitEnd() : this.#frameEnd(target);
+      // Turbo stops without an event when the body breaks off.
+      detail.fetchResponse.responseHTML.catch(end);
       // Such as a stream, which Turbo renders without ending the visit.
-      afterDispatch(() => event.defaultPrevented && this.#visitEnded());
+      afterDispatch(() => event.defaultPrevented && end());
     });
-    on("turbo:fetch-request-error", ({ target }) => this.#frameEnded(target));
+    on("turbo:fetch-request-error", ({ target }) => this.#frameEnd(target)());
     on("turbo:frame-missing", ({ target }) => {
-      this.#frameEnded(target);
+      this.#frameEnd(target)();
       this.#answerRendered();
     });
     on("turbo:frame-load", () => this.#answerRendered());
@@ -60,16 +63,14 @@ class TurboActivity {
     });
     on("turbo:visit", () => {
       const signal = this.#visitSignal;
-      const visit = (this.#visit = { signal });
+      this.#visit = { signal };
       this.#visitSignal = null;
       // It takes the place of whatever the page was doing.
       this.#isAnswered = false;
       this.#unconfirmed = null;
-      signal?.addEventListener("abort", () => {
-        if (this.#visit === visit) this.#visitEnded();
-      });
+      signal?.addEventListener("abort", this.#visitEnd());
     });
-    on("turbo:load", () => this.#visitEnded());
+    on("turbo:load", () => this.#visitEnd()());
 
     on("turbo:submit-end", ({ detail }) => {
       const { success, fetchResponse, formSubmission } = detail;
@@ -135,9 +136,14 @@ class TurboActivity {
     for (const listener of this.#listeners) listener();
   }
 
-  #visitEnded(): void {
-    this.#visit = null;
-    this.#changed();
+  /** Answers a function that ends the visit under way now, and no later one. */
+  #visitEnd(): () => void {
+    const visit = this.#visit;
+    return () => {
+      if (!visit || this.#visit !== visit) return;
+      this.#visit = null;
+      this.#changed();
+    };
   }
 
   #submitted(event: SubmitEvent): void {
@@ -175,10 +181,9 @@ class TurboActivity {
 
   #answered(response: FetchResponse): void {
     this.#isAnswered = true;
-    void response.responseHTML.then((html) => {
-      // Turbo ignores it then.
-      if (!html) this.#answerRendered();
-    });
+    const rendered = () => this.#answerRendered();
+    // Turbo ignores an empty answer, and gives up on one that breaks off.
+    response.responseHTML.then((html) => html || rendered(), rendered);
   }
 
   #answerRendered(): void {
@@ -188,17 +193,21 @@ class TurboActivity {
 
   #frameLoading(frame: FrameElement, signal: AbortSignal): void {
     this.#frames.set(frame, signal);
-    const end = () => {
-      if (this.#frames.get(frame) === signal) this.#frameEnded(frame);
-    };
+    const end = this.#frameEnd(frame);
     signal.addEventListener("abort", end);
     // Turbo sets this promise once the request is under way, and resolves it when the
     // response has been rendered, but never when that lacks the frame.
     afterDispatch(() => void frame.loaded.then(end));
   }
 
-  #frameEnded(frame: EventTarget | null): void {
-    if (frame && this.#frames.delete(frame)) this.#changed();
+  /** Answers a function that ends what `frame` is loading now, and nothing later. */
+  #frameEnd(frame: EventTarget | null): () => void {
+    const signal = frame && this.#frames.get(frame);
+    return () => {
+      if (!frame || !signal || this.#frames.get(frame) !== signal) return;
+      this.#frames.delete(frame);
+      this.#changed();
+    };
   }
 }
 

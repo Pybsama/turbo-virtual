@@ -540,6 +540,59 @@ test("a refresh that the visit of a form in a frame cancels is asked for again",
   expect(await seen(page)).toEqual([STALE_VERSION]);
 });
 
+/** Has the next request of Turbo's for `path` answered with HTML that breaks off. */
+const breakOffNext = (page: Page, path: string) =>
+  page.evaluate((path) => {
+    // As Turbo does for a link that it has prefetched.
+    const listener = (event: DocumentEventMap["turbo:before-fetch-request"]) => {
+      if (event.detail.url.pathname !== path) return;
+      document.removeEventListener("turbo:before-fetch-request", listener);
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("<p>Half"));
+          setTimeout(() => controller.error(new TypeError("broken off")), 100);
+        },
+      });
+      const response = new Response(body, { headers: { "Content-Type": "text/html" } });
+      Object.assign(event.detail, { fetchRequest: { response: Promise.resolve(response) } });
+    };
+    document.addEventListener("turbo:before-fetch-request", listener);
+  }, path);
+
+const brokenOff: Record<
+  string,
+  { mode: "page" | "frame"; path: string; start(page: Page): Promise<void> }
+> = {
+  "a form": {
+    mode: "page",
+    path: "/submit",
+    start: (page) => submitForm(page, "/submit", { framed: true }),
+  },
+  "its frame": {
+    mode: "frame",
+    path: "/frame",
+    start: (page) => page.evaluate(() => void document.querySelector("turbo-frame")!.reload()),
+  },
+  "a visit": {
+    mode: "page",
+    path: "/other",
+    start: (page) => page.evaluate(() => window.Turbo.visit("/other")),
+  },
+};
+for (const [name, { mode, path, start }] of Object.entries(brokenOff)) {
+  test(`a stale list is refreshed when the answer to ${name} breaks off`, async ({ page }) => {
+    const fixture = await openList(page, { mode });
+    await watch(page);
+    await breakOffNext(page, path);
+    await start(page);
+    const version = await goStale(page, fixture);
+    await expect(fixture.list).toHaveAttribute("version", version);
+    // Turbo's own, which nobody catches; none of ours.
+    await expect.poll(() => errors.map(String)).toHaveLength(1);
+    errors.length = 0;
+  });
+}
+
 test("a refresh waits until a rejected form is rendered", async ({ page }) => {
   const fixture = await openList(page);
   await watch(page);
