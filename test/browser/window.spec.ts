@@ -1,5 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
-import { mountedKeys, openList, place, rowRequests, toEnd } from "./helpers.ts";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expectPlace, mountedKeys, openList, place, rowRequests, toEnd } from "./helpers.ts";
 
 const placeholders = (page: Page) => page.locator("#rows > .placeholder");
 
@@ -13,6 +13,27 @@ async function scrollToMiddle(page: Page): Promise<void> {
     .poll(async () => Number((await place(page))?.key.replace("row-", "")))
     .toBeGreaterThan(32);
   await expect(placeholders(page)).toHaveCount(0);
+}
+
+/** Scrolls the nth row, mounted as content or placeholder, to the top of the viewport. */
+async function showRow(page: Page, n: number): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.locator("#list").evaluate((host, index) => {
+          const rows = [...host.querySelectorAll("#rows > *")];
+          const first = Number(rows[0]!.getAttribute("data-index"));
+          const row = rows[index - first];
+          const { top, height } = (row ?? rows[0]!).getBoundingClientRect();
+          const delta = row
+            ? top - host.getBoundingClientRect().top - host.clientTop
+            : (index - first) * height;
+          host.scrollTop += delta;
+          return Math.abs(delta);
+        }, n - 1),
+      { intervals: [50] },
+    )
+    .toBeLessThanOrEqual(1);
 }
 
 interface Changes {
@@ -122,17 +143,136 @@ test("a thread opens at its end", async ({ page }) => {
     .toBeLessThanOrEqual(2);
 });
 
-test("a thread stays at its end when the viewport shrinks", async ({ page }) => {
+/** How far the list is scrolled from its end, in px. */
+const distanceFromEnd = (list: Locator) =>
+  list.evaluate((host) => Math.abs(host.scrollHeight - host.scrollTop - host.clientHeight));
+
+/**
+ * Gives the list each height in turn and answers its distance from the end.
+ * Reads it as soon as the last resize is reported: a render for another reason,
+ * such as virtual-core's timer after a scroll, would hide a missed one.
+ */
+const distanceAfterResize = (list: Locator, heights: number[]) =>
+  list.evaluate(
+    (host, heights) =>
+      new Promise<number>((resolve) => {
+        const observer = new ResizeObserver(() => {
+          const next = heights.shift();
+          if (next !== undefined) {
+            host.style.height = `${next}px`;
+            return;
+          }
+          observer.disconnect();
+          resolve(Math.abs(host.scrollHeight - host.scrollTop - host.clientHeight));
+        });
+        observer.observe(host);
+      }),
+    heights,
+  );
+
+// 580 leaves the same rows in view, so virtual-core reports no change.
+// The second of two shrinks comes before the scroll event caused by the first.
+for (const heights of [[580], [300], [500, 300]]) {
+  test(`a thread stays at its end when the viewport shrinks to ${heights.join(", then ")} px`, async ({
+    page,
+  }) => {
+    const { list, row } = await openList(page, { kind: "thread" });
+    await expect(row("row-500")).toBeInViewport();
+    expect(await distanceAfterResize(list, heights)).toBeLessThanOrEqual(2);
+  });
+}
+
+for (const change of ["grows", "is added"] as const) {
+  test(`a thread stays at its end when content above it ${change}`, async ({ page }) => {
+    const { list, row } = await openList(page, { kind: "thread" });
+    await expect(row("row-500")).toBeInViewport();
+    await list.evaluate((host, change) => {
+      const summary = host.querySelector<HTMLElement>(".summary")!;
+      const target = change === "grows" ? summary : (summary.cloneNode(true) as HTMLElement);
+      target.style.height = "100px";
+      host.prepend(target);
+    }, change);
+    await expect.poll(() => distanceFromEnd(list)).toBeLessThanOrEqual(2);
+
+    await list.evaluate((host) => {
+      host.style.height = "300px";
+    });
+    await expect.poll(() => distanceFromEnd(list)).toBeLessThanOrEqual(2);
+  });
+}
+
+test("a reader who left the end of a thread is not taken back", async ({ page }) => {
   const { list, row } = await openList(page, { kind: "thread" });
   await expect(row("row-500")).toBeInViewport();
-  await list.evaluate((host) => {
-    host.style.height = "300px";
+  await list.evaluate(
+    (host) =>
+      new Promise((resolve) => {
+        host.addEventListener("scroll", resolve, { once: true });
+        host.scrollTop -= 100;
+      }),
+  );
+  const before = (await place(page))!;
+  expect(await distanceAfterResize(list, [500])).toBeGreaterThan(100);
+  await expectPlace(page, before.key, before.offset);
+});
+
+test("a missing row does not blank the rest of its page", async ({ page }) => {
+  const { admin, row } = await openList(page);
+  await admin("remove", { id: "row-500" });
+  await showRow(page, 500);
+  await expect(row("row-501").locator(".t")).toHaveText("cards row-501 rev 0");
+  await expect(placeholders(page)).toHaveCount(1);
+
+  // Far enough for the cache to let go of that page.
+  for (let step = 0; step < 14; step++) {
+    const n = 1000 + step * 32;
+    await showRow(page, n);
+    await expect(row(`row-${n + 5}`).locator(".t")).toHaveText(`cards row-${n + 5} rev 0`);
+  }
+
+  await showRow(page, 500);
+  await expect(row("row-501").locator(".t")).toHaveText("cards row-501 rev 0");
+  await expect(placeholders(page)).toHaveCount(1);
+});
+
+test("requests settle when the window is larger than several pages", async ({ page }) => {
+  let requests = 0;
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/rows") requests++;
   });
+  const { list } = await openList(page, { pageSize: 2 });
+  // Rows are mounted on both sides of the viewport there: more than ten pages.
+  await list.evaluate((host) => {
+    host.scrollTop = host.scrollHeight / 2;
+  });
+  let before = -1;
   await expect
-    .poll(() =>
-      list.evaluate((host) => Math.abs(host.scrollHeight - host.scrollTop - host.clientHeight)),
+    .poll(
+      () => {
+        const settled = requests === before;
+        before = requests;
+        return settled;
+      },
+      { intervals: [250] },
     )
-    .toBeLessThanOrEqual(2);
+    .toBe(true);
+  await expect(placeholders(page)).toHaveCount(0);
+  const mounted = await page.locator("#rows > *").count();
+  expect(mounted).toBeGreaterThan(20);
+  expect(requests).toBeLessThanOrEqual(2 * mounted);
+});
+
+test("placeholders without a template take the tag of the rows", async ({ page }) => {
+  const { admin, list } = await openList(page, { tags: ["div", "article"] });
+  await expect(page.locator("#rows > article[data-index]").first()).toBeAttached();
+  await admin("hold");
+  await list.evaluate((host) => {
+    host.scrollTop = host.scrollHeight / 2;
+  });
+  await expect(page.locator("#rows > [data-turbo-virtual-placeholder]").first()).toBeAttached();
+  await expect(page.locator("#rows > :not(article)")).toHaveCount(0);
+  await admin("release");
+  await expect(page.locator("#rows > article .t").first()).toBeAttached();
 });
 
 test("unloaded rows show the placeholder, then content", async ({ page }) => {

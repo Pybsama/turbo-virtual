@@ -6,13 +6,14 @@ interface Entry {
 
 /** Server HTML by row key, bounded to the most recently used rows. */
 export class RowCache {
-  readonly #limit: number;
+  /** Most rows to hold; applies from the next {@link RowCache.set}. */
+  limit: number;
   // Insertion order is use order: the first entry is the least recently used.
   readonly #entries = new Map<string, Entry>();
 
   /** @param limit - Most rows to hold; least recently used rows go first. */
   constructor(limit = 320) {
-    this.#limit = limit;
+    this.limit = limit;
   }
 
   /** The HTML of a row, fresh or stale. Counts as use. */
@@ -29,7 +30,7 @@ export class RowCache {
     this.#entries.delete(key);
     this.#entries.set(key, { html, stale: false, dirty: false });
     for (const oldest of this.#entries.keys()) {
-      if (this.#entries.size <= this.#limit) break;
+      if (this.#entries.size <= this.limit) break;
       this.#entries.delete(oldest);
     }
   }

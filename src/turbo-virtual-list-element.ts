@@ -7,12 +7,12 @@ import {
 } from "@tanstack/virtual-core";
 import { HttpPageSource } from "./http-page-source.ts";
 import { KeyList } from "./key-list.ts";
-import { PageLoader, type Page, type PageSource } from "./page-loader.ts";
+import { observeLayout } from "./observe-layout.ts";
+import type { PageSource } from "./page-loader.ts";
 import { Renderer } from "./renderer.ts";
-import { RowCache } from "./row-cache.ts";
+import { RowPages } from "./row-pages.ts";
 
 const OVERSCAN = 5;
-const PAGES_CACHED = 10;
 
 type ListVirtualizer = Virtualizer<HTMLElement, HTMLElement, string>;
 
@@ -40,11 +40,8 @@ export class TurboVirtualListElement extends HTMLElement {
   // Set by #start and valid until #stop.
   #list!: HTMLElement;
   #renderer!: Renderer;
-  #cache!: RowCache;
-  #loader!: PageLoader;
+  #pages!: RowPages;
   #keys = new KeyList();
-  /** Pages that did not bring every row expected of them; asking again would loop. */
-  readonly #incomplete = new Set<number>();
   /** Aborted by #stop; null while the element leaves its markup alone. */
   #running: AbortController | null = null;
   /** Null until the scroller has a height. */
@@ -52,6 +49,8 @@ export class TurboVirtualListElement extends HTMLElement {
 
   /** Whether to hold the end of the list at the bottom of the viewport. */
   #atEnd = false;
+  /** Scroll offset after the last render. */
+  #renderedAt = 0;
   #rendering = false;
   #renderAgain = false;
 
@@ -67,8 +66,7 @@ export class TurboVirtualListElement extends HTMLElement {
   set source(source: PageSource | null) {
     this.#customSource = source;
     if (!this.#running) return;
-    this.#cache.markAllStale();
-    this.#forgetRequests();
+    this.#pages.markStale();
     this.#render();
   }
 
@@ -119,31 +117,29 @@ export class TurboVirtualListElement extends HTMLElement {
     const markup = this.#attempt(() => this.#readMarkup());
     if (!markup) return;
     const { list, renderer, keys, src } = markup;
-    const pageSize = this.#number("page-size", 32);
 
     this.#list = list;
     this.#renderer = renderer;
     this.#keys = keys;
     this.#httpSource = src;
-    this.#cache = new RowCache(pageSize * PAGES_CACHED);
-    this.#loader = new PageLoader({
+    this.#pages = new RowPages({
       source: { load: (...request) => this.source!.load(...request) },
-      pageSize,
-      onPage: (offset, page) => this.#pageArrived(offset, page, pageSize),
-      // The placeholders stay.
-      onError: () => {},
+      pageSize: this.#number("page-size", 32),
+      keys,
+      onRows: () => this.#render(),
     });
-    this.#incomplete.clear();
     this.#running = new AbortController();
+    const { signal } = this.#running;
 
     const restored = renderer.clear();
-    for (const row of list.children) this.#cache.set(row.id, row.outerHTML);
+    this.#pages.add([...list.children].map((row) => ({ key: row.id, html: row.outerHTML })));
     // A snapshot can be older than the server's rows.
-    if (restored) this.#cache.markAllStale();
+    if (restored) this.#pages.markStale();
 
     list.style.boxSizing = "border-box";
     this.#scroller.style.overflowAnchor = "none";
-    this.#openWhenShown(this.#running.signal);
+    this.#layoutChanged(signal);
+    observeLayout(this, this.#scroller, list, () => this.#layoutChanged(signal), signal);
   }
 
   #stop(): void {
@@ -151,7 +147,7 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#running.abort();
     this.#running = null;
     this.#virtualizer = null;
-    this.#loader.reset();
+    this.#pages.reset();
   }
 
   /** Checks everything the element needs before it touches the DOM. */
@@ -186,19 +182,10 @@ export class TurboVirtualListElement extends HTMLElement {
     return value > 0 ? value : fallback;
   }
 
-  /** Without a height there is no window to work out, nor an offset to open at. */
-  #openWhenShown(signal: AbortSignal): void {
-    if (this.#scroller.clientHeight > 0) {
-      this.#open(signal);
-      return;
-    }
-    const observer = new ResizeObserver(() => {
-      if (this.#scroller.clientHeight === 0) return;
-      observer.disconnect();
-      this.#open(signal);
-    });
-    observer.observe(this.#scroller);
-    signal.addEventListener("abort", () => observer.disconnect());
+  #layoutChanged(signal: AbortSignal): void {
+    if (this.#virtualizer) this.#render();
+    // Without a height there is no window to work out, nor an offset to open at.
+    else if (this.#scroller.clientHeight > 0) this.#open(signal);
   }
 
   #open(signal: AbortSignal): void {
@@ -209,7 +196,10 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#scroller.addEventListener(
       "scroll",
       () => {
-        this.#atEnd = this.#opensAtEnd && this.#isAtEnd(virtualizer);
+        // The event for our own scrolling can come after the next resize: the end
+        // has then moved, but the reader has not.
+        const moved = Math.abs(this.#scroller.scrollTop - this.#renderedAt) > 1;
+        this.#atEnd = this.#opensAtEnd && (this.#isAtEnd(virtualizer) || (this.#atEnd && !moved));
       },
       { passive: true, signal },
     );
@@ -259,7 +249,7 @@ export class TurboVirtualListElement extends HTMLElement {
    * virtual-core's own end is the scroller's, and reads as left once rows are added.
    */
   #endOffset(virtualizer: ListVirtualizer): number {
-    const end = virtualizer.options.scrollMargin + virtualizer.getTotalSize();
+    const end = this.#scrollMargin() + virtualizer.getTotalSize();
     return Math.max(0, end - this.#scroller.clientHeight);
   }
 
@@ -270,8 +260,7 @@ export class TurboVirtualListElement extends HTMLElement {
   /** Takes over a new order or membership of rows. */
   #applyKeys(keys: KeyList): void {
     this.#keys = keys;
-    this.#cache.dropAllExcept((key) => keys.has(key));
-    this.#forgetRequests();
+    this.#pages.replaceKeys(keys);
     this.#virtualizer?.setOptions(this.#options());
     this.#render();
   }
@@ -292,17 +281,22 @@ export class TurboVirtualListElement extends HTMLElement {
     } finally {
       this.#rendering = false;
     }
-    this.#loadMissing(virtualizer);
+    this.#pages.want(virtualizer.getVirtualItems().map((item) => item.index));
   }
 
   #renderWindow(virtualizer: ListVirtualizer): void {
+    const scrollMargin = this.#scrollMargin();
+    // Not for noise in the fractions, as each change rebuilds the layout.
+    if (Math.abs(scrollMargin - virtualizer.options.scrollMargin) > 0.5) {
+      virtualizer.setOptions({ ...virtualizer.options, scrollMargin });
+    }
     const { rows, removed } = this.#renderer.render(
       virtualizer.getVirtualItems(),
       virtualizer.getTotalSize(),
       virtualizer.options.scrollMargin,
-      (key) => this.#cache.get(key),
+      (key) => this.#pages.get(key),
     );
-    for (const key of removed) this.#cache.evicted(key);
+    this.#pages.evicted(removed);
 
     virtualizer.measureElement(null);
     for (const row of rows.values()) {
@@ -313,32 +307,6 @@ export class TurboVirtualListElement extends HTMLElement {
     if (this.#atEnd && !this.#isAtEnd(virtualizer)) {
       virtualizer.scrollToOffset(this.#endOffset(virtualizer));
     }
-  }
-
-  // ---- Pages ---------------------------------------------------------------
-
-  #loadMissing(virtualizer: ListVirtualizer): void {
-    const pageSize = this.#number("page-size", 32);
-    const offsets = new Set<number>();
-    for (const { key, index } of virtualizer.getVirtualItems()) {
-      const offset = index - (index % pageSize);
-      if (!this.#cache.isFresh(key) && !this.#incomplete.has(offset)) offsets.add(offset);
-    }
-    this.#loader.want(offsets);
-  }
-
-  #pageArrived(offset: number, page: Page, pageSize: number): void {
-    for (const { key, html } of page.rows) {
-      if (this.#keys.has(key)) this.#cache.set(key, html);
-    }
-    const expected = this.#keys.keys.slice(offset, offset + pageSize);
-    if (!expected.every((key) => this.#cache.isFresh(key))) this.#incomplete.add(offset);
-    this.#render();
-  }
-
-  /** Call when earlier answers no longer count. */
-  #forgetRequests(): void {
-    this.#loader.reset();
-    this.#incomplete.clear();
+    this.#renderedAt = this.#scroller.scrollTop;
   }
 }

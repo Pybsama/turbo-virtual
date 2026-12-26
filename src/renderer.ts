@@ -30,6 +30,8 @@ export class Renderer {
   /** The HTML each real row was built from or last updated to. */
   readonly #html = new WeakMap<Element, string>();
   readonly #placeholderKeys = new WeakMap<Element, string>();
+  /** Remembered, as a render can leave no row to read it from. */
+  #rowTag: string;
 
   /**
    * @param list - Its element children are the rows.
@@ -38,6 +40,8 @@ export class Renderer {
   constructor(list: HTMLElement, placeholder: HTMLTemplateElement | null) {
     this.#list = list;
     this.#placeholder = placeholder?.content.firstElementChild ?? null;
+    this.#rowTag =
+      list.firstElementChild?.localName ?? (list.matches("ul, ol, menu") ? "li" : "div");
   }
 
   /**
@@ -146,23 +150,18 @@ export class Renderer {
   #build(html: string): HTMLElement {
     const row = parseRow(html);
     this.#html.set(row, html);
+    this.#rowTag = row.localName;
     return row;
   }
 
   #buildPlaceholder(key: string): HTMLElement {
     const row = (this.#placeholder?.cloneNode(true) ??
-      document.createElement(this.#rowTag())) as HTMLElement;
+      document.createElement(this.#rowTag)) as HTMLElement;
     row.removeAttribute("id");
     row.setAttribute(PLACEHOLDER, "");
     row.style.boxSizing = "border-box";
     this.#placeholderKeys.set(row, key);
     return row;
-  }
-
-  #rowTag(): string {
-    const row = this.#list.firstElementChild;
-    if (row) return row.localName;
-    return this.#list.matches("ul, ol, menu") ? "li" : "div";
   }
 
   #update(row: HTMLElement, html: string): void {

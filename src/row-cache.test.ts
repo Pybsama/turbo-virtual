@@ -63,4 +63,16 @@ describe("RowCache", () => {
     expect(c.get("a")).toBe("A");
     expect(c.get("c")).toBe("C");
   });
+
+  test("the limit can change", () => {
+    const c = new RowCache(1);
+    c.set("a", "A");
+    c.limit = 2;
+    c.set("b", "B");
+    expect(c.get("a")).toBe("A");
+    c.limit = 1;
+    c.set("c", "C");
+    expect(c.get("a")).toBeUndefined();
+    expect(c.get("c")).toBe("C");
+  });
 });

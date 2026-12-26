@@ -74,25 +74,45 @@ const versionOf = (keys: string[]): string =>
 const escapeHtml = (text: string): string =>
   text.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
 
-function rowHtml(list: List, item: Item): string {
+function rowHtml(list: List, item: Item, tag = "li"): string {
   const key = keyOf(list, item);
   const height = 40 + ((item.n * 7919) % 8) * 45;
   const style = list.kind === "cards" ? "" : ` style="min-height:${height}px"`;
   // The input has no value attribute on purpose: a Turbo morph clears it.
   return (
-    `<li id="${key}" tabindex="0"${style}><b>${key}</b> ` +
+    `<${tag} id="${key}" tabindex="0"${style}><b>${key}</b> ` +
     `<span id="${key}-text" class="t">${list.kind} ${key} rev ${item.rev}</span> ` +
-    `<input aria-label="note"> <button type="button">Menu</button></li>`
+    `<input aria-label="note"> <button type="button">Menu</button></${tag}>`
   );
 }
 
-const rowsHtml = (list: List, offset: number, q = list.q): string =>
+const rowsHtml = (list: List, offset: number, shape: Shape, q = list.q): string =>
   matching(list, q)
-    .slice(offset, offset + PAGE_SIZE)
-    .map((item) => rowHtml(list, item))
+    .slice(offset, offset + shape.pageSize)
+    .map((item) => rowHtml(list, item, shape.tags?.[1]))
     .join("\n");
 
-interface PageOptions {
+/** What the list and `/rows` must agree on. */
+interface Shape {
+  pageSize: number;
+  /** Tags of the list and its rows instead of `ul` and `li`; then there is no placeholder template. */
+  tags: [list: string, row: string] | null;
+}
+
+function shapeOf(params: URLSearchParams): Shape {
+  const [list, row] = params.get("tags")?.split(",") ?? [];
+  return {
+    pageSize: Number(params.get("pagesize")) || PAGE_SIZE,
+    tags: list && row ? [list, row] : null,
+  };
+}
+
+function addShape(query: URLSearchParams, { pageSize, tags }: Shape): void {
+  if (pageSize !== PAGE_SIZE) query.set("pagesize", String(pageSize));
+  if (tags) query.set("tags", tags.join(","));
+}
+
+interface PageOptions extends Shape {
   session: string;
   kind: Kind;
   mode: string;
@@ -109,6 +129,7 @@ function pageOptions(params: URLSearchParams): PageOptions {
     scroller: params.get("scroller") ?? "self",
     twin: params.get("twin") === "1",
     footer: Number(params.get("footer")) || 0,
+    ...shapeOf(params),
   };
 }
 
@@ -131,19 +152,21 @@ function hostHtml(options: PageOptions, n: 1 | 2): string {
   const { estimate, anchor } = KINDS[kind];
   const keys = keysOf(list);
   const version = versionOf(keys);
-  const offset = anchor === "end" ? Math.max(0, keys.length - PAGE_SIZE) : 0;
+  const offset = anchor === "end" ? Math.max(0, keys.length - options.pageSize) : 0;
   const query = new URLSearchParams({ s: session, kind });
   if (list.q) query.set("q", list.q);
+  addShape(query, options);
+  const listTag = options.tags?.[0] ?? "ul";
 
   const scrollerAttribute = {
     outer: ` scroller="#scroller${suffix}"`,
     window: ` scroller="window"`,
   }[scroller];
 
-  return `<turbo-virtual-list id="list${suffix}" keys="${escapeHtml(JSON.stringify(keys))}" version="${version}" src="${escapeHtml(`/rows?${query}`)}" page-size="${PAGE_SIZE}" estimate="${estimate}" anchor="${anchor}"${scrollerAttribute ?? ""}>
+  return `<turbo-virtual-list id="list${suffix}" keys="${escapeHtml(JSON.stringify(keys))}" version="${version}" src="${escapeHtml(`/rows?${query}`)}" page-size="${options.pageSize}" estimate="${estimate}" anchor="${anchor}"${scrollerAttribute ?? ""}>
 <p class="summary">${keys.length} items · ${version}</p>
-<ul id="rows${suffix}" role="list" data-turbo-virtual-list>${rowsHtml(list, offset)}</ul>
-<template data-turbo-virtual-placeholder><li class="placeholder"></li></template>
+<${listTag} id="rows${suffix}" role="list" data-turbo-virtual-list>${rowsHtml(list, offset, options)}</${listTag}>
+${options.tags ? "" : `<template data-turbo-virtual-placeholder><li class="placeholder"></li></template>`}
 ${scroller === "self" ? footerHtml(footer, suffix) : ""}</turbo-virtual-list>`;
 }
 
@@ -158,6 +181,7 @@ function frameHtml(options: PageOptions, n: 1 | 2, content: string): string {
   });
   if (options.twin) query.set("twin", "1");
   if (options.footer) query.set("footer", String(options.footer));
+  addShape(query, options);
   const refresh = options.mode === "frame" ? ` refresh="morph"` : "";
   // Absolute, as Turbo rewrites `src` after a load: a relative one would look changed to a page
   // morph. Turbo also fetches it on page load, inline content or not; `openList` waits for that.
@@ -199,7 +223,7 @@ const HEAD = `<meta name="turbo-refresh-method" content="morph">
   turbo-frame, turbo-virtual-list { display: block; }
   turbo-virtual-list:not([scroller]), .scroller { height: 600px; overflow-y: auto; }
   turbo-virtual-list > ul { list-style: none; margin: 0; padding: 0; }
-  li { box-sizing: border-box; padding: 12px; border-bottom: 1px solid #ddd; }
+  li, article { box-sizing: border-box; padding: 12px; border-bottom: 1px solid #ddd; }
   .placeholder { background: #f3f3f3; }
   .summary { margin: 0; padding: 8px 12px; background: #eef; }
   .footer { background: #fee; }
@@ -335,7 +359,7 @@ function rows(params: URLSearchParams, response: ServerResponse): void {
     list.failures--;
     status = 500;
   } else {
-    body = rowsHtml(list, Number(params.get("offset")) || 0, q);
+    body = rowsHtml(list, Number(params.get("offset")) || 0, shapeOf(params), q);
     headers["X-Turbo-Virtual-Version"] = versionOf(keysOf(list, q));
   }
 

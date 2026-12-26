@@ -17,6 +17,9 @@ export interface ListOptions {
   scroller?: "self" | "outer" | "window";
   twin?: boolean;
   footer?: number;
+  pageSize?: number;
+  /** Tags of the list and its rows, without a placeholder template. Default `ul`, `li` and a template. */
+  tags?: [list: string, row: string];
 }
 
 export interface AdminReply {
@@ -46,7 +49,16 @@ export interface Fixture {
 }
 
 export async function openList(page: Page, options: ListOptions = {}): Promise<Fixture> {
-  const { kind = "cards", mode = "page", n, scroller = "self", twin, footer } = options;
+  const {
+    kind = "cards",
+    mode = "page",
+    n,
+    scroller = "self",
+    twin,
+    footer,
+    pageSize,
+    tags,
+  } = options;
   const session = randomUUID();
 
   const admin: Fixture["admin"] = async (op, params = {}) => {
@@ -61,6 +73,8 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
   const query = new URLSearchParams({ s: session, kind, mode, scroller });
   if (twin) query.set("twin", "1");
   if (footer) query.set("footer", String(footer));
+  if (pageSize) query.set("pagesize", String(pageSize));
+  if (tags) query.set("tags", tags.join(","));
   await page.goto(`/?${query}`);
   await page.waitForFunction(
     () =>
