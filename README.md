@@ -71,7 +71,7 @@ turbo-virtual-list > ul {
 }
 ```
 
-- The child with `data-turbo-virtual-list` is the list, and its children are the rows. Any tags work where rows are direct children of the list: `ul > li`, `ol > li`, `div > article`.
+- The child with `data-turbo-virtual-list` is the list, and its children are the rows. Any tags except tables work where rows are direct children of the list: `ul > li`, `ol > li`, `div > article`.
 - A row's key is its `id`.
 - Render the first page of rows inline, or the last page with `anchor="end"`, so that the reader sees rows at once. Rows that are not inline are fetched from `src`.
 - The template is optional. Its first element stands in for a row that is still loading; the element sets its height. Without a template, an empty element with the rows' tag is used.
@@ -143,7 +143,7 @@ For a list in a frame, add `refresh="morph"` to the `turbo-frame`.
 | `reveal(key, options?)` | Scrolls to a row and waits until its content is in the DOM. Options: `align` is `"start"` (default), `"center"` or `"end"`; `focus: true` focuses the row, if it is focusable. Answers a promise of the row, or of `null` when the row is not in the list, could not be loaded, or something else came first, such as the reader scrolling or pressing a key. |
 | `retry()`               | Requests failed pages again, once their rows are near the viewport.                                                                                                                                                                                                                                                                                           |
 | `invalidate(key?)`      | Has a row fetched again when it is next needed, or every row without a key. A row in view stays as it is until its new content arrives.                                                                                                                                                                                                                       |
-| `source`                | Where pages come from. Set it to an object with `load(offset, limit, signal)`, which answers a promise of `{ rows: [{ key, html }], version }`, to fetch rows in another way. `src` is still required.                                                                                                                                                        |
+| `source`                | Where pages come from. Set it to fetch rows in another way; see [A page source of your own](#a-page-source-of-your-own).                                                                                                                                                                                                                                      |
 | `keys`                  | Read-only. A copy of the ids of all rows, in list order.                                                                                                                                                                                                                                                                                                      |
 | `place`                 | Read-only. The top visible row as `{ key, offset }`, with `offset` the px it is scrolled past, or `null`.                                                                                                                                                                                                                                                     |
 
@@ -152,7 +152,34 @@ const list = document.querySelector("turbo-virtual-list");
 const row = await list.reveal("card_31", { align: "center", focus: true });
 ```
 
-The package exports the class `TurboVirtualListElement` and the types `RevealOptions`, `RevealAlign`, `Place`, `PageSource`, `Page`, `PageRow`, `StaleDetail` and `LoadErrorDetail`.
+### A page source of your own
+
+`source` takes an object with `load(offset, limit, signal)`, which answers a promise of `{ rows: [{ key, html }], version }`:
+
+- `offset` is the index of the first row wanted, and `limit` is the list's `page-size`. `signal` is aborted when the page is no longer wanted. A rejected promise counts as a failure.
+- `key` is the row's `id`.
+- `html` is the whole row element, with its own tag and that `id`.
+- `version` is what the list's `version` attribute is for the same server state. A page with another version counts as stale. With `null`, as for a response without the header, only the rows are compared.
+- `rows` are in list order. A page with fewer rows than `limit` counts as stale, unless the list ends there.
+
+`src` is still required. The default source is an `HttpPageSource`, which the package exports so that yours can wrap it:
+
+```js
+import { HttpPageSource } from "turbo-virtual";
+
+const http = new HttpPageSource("/inbox/rows");
+list.source = {
+  async load(offset, limit, signal) {
+    const page = await http.load(offset, limit, signal);
+    console.log(`${page.rows.length} rows from ${offset}`);
+    return page;
+  },
+};
+```
+
+### Exports
+
+The package exports the classes `TurboVirtualListElement` and `HttpPageSource`, and the types `RevealOptions`, `RevealAlign`, `Place`, `PageSource`, `Page`, `PageRow`, `StaleDetail` and `LoadErrorDetail`.
 
 ## Events
 
@@ -176,12 +203,14 @@ list.addEventListener("turbo-virtual:stale", (event) => {
 
 - **Stable, unique row ids.** The same row keeps its `id` across refreshes. The reader's place cannot be kept without that.
 - **Rows without vertical margins.** Use padding or borders for the space between rows. The element uses the top margin of rows, and the vertical padding and `min-height` of the list, for the space of rows that are not in the DOM.
-- **A scroller with a limited height**, such as the CSS above. The element is `display: inline` until your CSS says otherwise; give it `display: block` with an outer scroller too.
+- **A scroller with a limited height**, such as the CSS above. The element is `display: inline` until your CSS says otherwise. As its own scroller it then has no height and counts as hidden: only the rows in the markup show, no others are loaded, and a warning on the console says so. Give it `display: block` with an outer scroller too.
 - **List semantics.** The element adds no roles. Keep `role="list"` on a list styled with `list-style: none`.
 
 ## Known limits
 
-- Turbo Streams that target the list or its rows are not supported yet.
+- Turbo 8 with `Turbo.morphElements` is required. Without that function, an update of a row in the DOM replaces the row's contents and ignores changes to the attributes of the row element itself.
+- Turbo Streams that target the list or its rows are not supported yet. At the next render, a row that a stream appended is removed, one that it removed is back, and one that it replaced is morphed back to the HTML the element holds, unless the row is pinned. A change inside a row that stays, as by `update`, lasts at most until the row leaves the DOM.
+- CSS `gap` on the list is not supported, as the element does not count it in the height of the list. Use padding inside the rows.
 - `anchor="end"` works only when the element is its own scroller. With `scroller` set, it logs an error and behaves as `anchor="start"`.
 - A pinned row, which by default is one with focus inside it or with `data-turbo-virtual-pin`, is not updated by a refresh until it is no longer pinned.
 - A row that is not pinned loses what is not in its server HTML when it leaves the DOM, such as text typed into it or changes made by a script.
@@ -189,7 +218,7 @@ list.addEventListener("turbo-virtual:stale", (event) => {
 - The server contract must hold, or the list can refresh repeatedly: the `X-Turbo-Virtual-Version` header must equal the `version` attribute of the same server state, `page-size` must equal the server's page size, and `version` must not change on every response.
 - A page refresh requested by a stale list waits while a Turbo visit or form submission is under way. After a declined `data-turbo-confirm` dialog, it waits for the next visit or submission.
 - For the page as scroller, use `scroller="window"`. A selector that matches `html` or `body` means the window too. A page whose `body` element is itself the scroll container is not supported.
-- When content above the list, inside an outer scroller, changes height outside a refresh, the element notices only at its next render.
+- When content above the element, inside an outer scroller, changes height outside a refresh, the element notices only at its next render.
 - A list that is hidden with `display: none` inside an outer scroller that stays visible is not detected as hidden.
 - `announce-position` is read at each render, not observed. While it is on, it overwrites `aria-setsize` and `aria-posinset` from the server.
 - With two lists in one scroller, a newer `reveal()` or restore of the reader's place in one list ends a pending one in the other.
