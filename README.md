@@ -1,6 +1,201 @@
 # turbo-virtual
 
-A custom element, `<turbo-virtual-list>`, that keeps only the rows near the viewport of a long server-rendered list in the DOM, for applications using Hotwire Turbo. Work in progress.
+A custom element, `<turbo-virtual-list>`, for long server-rendered lists in applications that use Hotwire Turbo. It keeps only the rows near the viewport in the DOM and fetches the others in pages of HTML when the reader comes near them. When Turbo refreshes the page or frame by morphing, the reader keeps their place, their focus and the rows they are looking at.
+
+Work in progress. Tested with Turbo 8.0.23 in Chromium, Firefox and WebKit.
+
+## Install
+
+The package is not published. Install it from git:
+
+```sh
+npm install git+ssh://git@github.com/myabc/turbo-virtual.git
+```
+
+npm builds `dist/` during the install, which takes Node 24.2 or later.
+
+Or install it from a checkout. Run `npm ci` in the checkout first: it installs the build tools and builds `dist/`.
+
+```sh
+npm ci --prefix ../turbo-virtual
+npm install ../turbo-virtual
+```
+
+Importing the package defines the element:
+
+```js
+import "turbo-virtual";
+```
+
+There are two builds, both ES modules:
+
+| Import                 | File                           | For                                                                                        |
+| ---------------------- | ------------------------------ | ------------------------------------------------------------------------------------------ |
+| `turbo-virtual`        | `dist/index.js`                | Bundlers. Imports `@tanstack/virtual-core`, which npm installs along with it.              |
+| `turbo-virtual/bundle` | `dist/turbo-virtual.bundle.js` | Browsers without a bundler, for example with an import map. One file that imports nothing. |
+
+The package does not import Turbo. It uses `window.Turbo`, which Turbo sets itself.
+
+## Markup
+
+```html
+<turbo-virtual-list
+  src="/inbox/rows"
+  keys='["card_12","card_7","card_31"]'
+  version="9f2c"
+  page-size="32"
+  estimate="88"
+>
+  <p>3 items</p>
+  <ul role="list" data-turbo-virtual-list>
+    <li id="card_12">First card</li>
+    <li id="card_7">Second card</li>
+  </ul>
+  <template data-turbo-virtual-placeholder>
+    <li class="skeleton"></li>
+  </template>
+</turbo-virtual-list>
+```
+
+```css
+turbo-virtual-list {
+  display: block;
+  height: 600px;
+  overflow-y: auto;
+}
+
+turbo-virtual-list > ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+```
+
+- The child with `data-turbo-virtual-list` is the list, and its children are the rows. Any tags work where rows are direct children of the list: `ul > li`, `ol > li`, `div > article`.
+- A row's key is its `id`.
+- Render the first page of rows inline, or the last page with `anchor="end"`, so that the reader sees rows at once. Rows that are not inline are fetched from `src`.
+- The template is optional. Its first element stands in for a row that is still loading; the element sets its height. Without a template, an empty element with the rows' tag is used.
+- Other children of the element are yours, and Turbo morphs them as usual.
+
+When something required is missing or malformed, the element says so on the console and leaves the markup as it is.
+
+## Attributes
+
+| Attribute           | Default                                   | Meaning                                                                                                                                                                        |
+| ------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `src`               | required                                  | URL that answers pages of rows. Another `src` is another list: it opens afresh, and the reader's place is not kept.                                                            |
+| `keys`              | required                                  | JSON array of the ids of all rows, in list order. Ids must be unique.                                                                                                          |
+| `version`           | none                                      | Opaque token that changes when the order or the membership of the list changes. Without it, the element can only tell from the row ids in a page that the list is out of date. |
+| `page-size`         | `32`                                      | Rows per page. Must be the server's page size.                                                                                                                                 |
+| `estimate`          | `88`                                      | Height in px assumed for a row that has not been measured.                                                                                                                     |
+| `anchor`            | `start`                                   | `start` or `end`: the edge where the list opens. A reader at that edge stays there when a refresh adds rows.                                                                   |
+| `scroller`          | the element                               | CSS selector of the ancestor that scrolls, or `window` for the page.                                                                                                           |
+| `pin`               | `:focus-within, [data-turbo-virtual-pin]` | CSS selector of rows that stay in the DOM wherever the reader scrolls. It replaces the default, so repeat `:focus-within` to keep pinning the focused row.                     |
+| `announce-position` | off                                       | Boolean. Writes the position of rows as ARIA attributes; see [Accessibility, unverified](#accessibility-unverified).                                                           |
+
+Changes to `src`, `keys`, `version` and `pin` take effect at once. New `keys` or `version` count as a refresh, also when a script sets them. Set `page-size`, `estimate`, `anchor` and `scroller` in the server's markup; the element does not watch them.
+
+## Server contract
+
+The element requests `src` with an `offset` parameter added, and expects the rows from that index on, as bare row elements:
+
+```http
+GET /inbox/rows?offset=32
+Accept: text/html
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+X-Turbo-Virtual-Version: 9f2c
+
+<li id="card_40">…</li>
+<li id="card_41">…</li>
+```
+
+- `offset` is a multiple of `page-size`. Answer `page-size` rows, or fewer where the list ends.
+- Render rows as in the page, each with its `id`. Elements without an `id` are ignored.
+- `X-Turbo-Virtual-Version` must equal the `version` attribute that the same server state renders.
+- `version` must change when rows are added, removed or reordered. It need not change when only the content of a row does: every refresh fetches the visible rows again. It must not change on every response.
+- A status other than 2xx counts as a failure. The placeholders stay, and `turbo-virtual:error` is fired.
+
+### When the list is out of date
+
+A page with another version, or with other rows than `keys` has at that offset, means that the list is stale. The element then fires `turbo-virtual:stale`. Unless a listener cancels the event, it reloads the closest `turbo-frame` that has a `src`, or else has Turbo refresh the page.
+
+If the contract does not hold, that refresh brings another stale list, and the list can refresh repeatedly.
+
+### Refreshes
+
+The reader's place is kept when Turbo morphs. For page refreshes, add this to the `head`:
+
+```html
+<meta name="turbo-refresh-method" content="morph" />
+<meta name="turbo-refresh-scroll" content="preserve" />
+```
+
+For a list in a frame, add `refresh="morph"` to the `turbo-frame`.
+
+## Methods and properties
+
+| Member                  | Meaning                                                                                                                                                                                                                                                                                                                                                       |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reveal(key, options?)` | Scrolls to a row and waits until its content is in the DOM. Options: `align` is `"start"` (default), `"center"` or `"end"`; `focus: true` focuses the row, if it is focusable. Answers a promise of the row, or of `null` when the row is not in the list, could not be loaded, or something else came first, such as the reader scrolling or pressing a key. |
+| `retry()`               | Requests failed pages again, once their rows are near the viewport.                                                                                                                                                                                                                                                                                           |
+| `invalidate(key?)`      | Has a row fetched again when it is next needed, or every row without a key. A row in view stays as it is until its new content arrives.                                                                                                                                                                                                                       |
+| `source`                | Where pages come from. Set it to an object with `load(offset, limit, signal)`, which answers a promise of `{ rows: [{ key, html }], version }`, to fetch rows in another way. `src` is still required.                                                                                                                                                        |
+| `keys`                  | Read-only. A copy of the ids of all rows, in list order.                                                                                                                                                                                                                                                                                                      |
+| `place`                 | Read-only. The top visible row as `{ key, offset }`, with `offset` the px it is scrolled past, or `null`.                                                                                                                                                                                                                                                     |
+
+```js
+const list = document.querySelector("turbo-virtual-list");
+const row = await list.reveal("card_31", { align: "center", focus: true });
+```
+
+The package exports the class `TurboVirtualListElement` and the types `RevealOptions`, `RevealAlign`, `Place`, `PageSource`, `Page`, `PageRow`, `StaleDetail` and `LoadErrorDetail`.
+
+## Events
+
+Both events are fired on the element and bubble.
+
+| Event                 | Cancelable | `detail`                                                                                     |
+| --------------------- | ---------- | -------------------------------------------------------------------------------------------- |
+| `turbo-virtual:stale` | yes        | `{ reason }`: `"version"` for a page with another version, `"rows"` for one with other rows. |
+| `turbo-virtual:error` | no         | `{ offset, error }`: the offset of the page that failed, and what was thrown.                |
+
+Cancel `turbo-virtual:stale` to bring the list up to date yourself, for example by setting new `keys` and `version`:
+
+```js
+list.addEventListener("turbo-virtual:stale", (event) => {
+  event.preventDefault();
+  // Fetch the new order, then set both attributes.
+});
+```
+
+## What your application must provide
+
+- **Stable, unique row ids.** The same row keeps its `id` across refreshes. The reader's place cannot be kept without that.
+- **Rows without vertical margins.** Use padding or borders for the space between rows. The element uses the top margin of rows, and the vertical padding and `min-height` of the list, for the space of rows that are not in the DOM.
+- **A scroller with a limited height**, such as the CSS above. The element is `display: inline` until your CSS says otherwise; give it `display: block` with an outer scroller too.
+- **List semantics.** The element adds no roles. Keep `role="list"` on a list styled with `list-style: none`.
+
+## Known limits
+
+- Turbo Streams that target the list or its rows are not supported yet.
+- `anchor="end"` works only when the element is its own scroller. With `scroller` set, it logs an error and behaves as `anchor="start"`.
+- A pinned row, which by default is one with focus inside it or with `data-turbo-virtual-pin`, is not updated by a refresh until it is no longer pinned.
+- A row that is not pinned loses what is not in its server HTML when it leaves the DOM, such as text typed into it or changes made by a script.
+- `src` is required, also when every row is inline.
+- The server contract must hold, or the list can refresh repeatedly: the `X-Turbo-Virtual-Version` header must equal the `version` attribute of the same server state, `page-size` must equal the server's page size, and `version` must not change on every response.
+- A page refresh requested by a stale list waits while a Turbo visit or form submission is under way. After a declined `data-turbo-confirm` dialog, it waits for the next visit or submission.
+- For the page as scroller, use `scroller="window"`. A selector that matches `html` or `body` means the window too. A page whose `body` element is itself the scroll container is not supported.
+- When content above the list, inside an outer scroller, changes height outside a refresh, the element notices only at its next render.
+- A list that is hidden with `display: none` inside an outer scroller that stays visible is not detected as hidden.
+- `announce-position` is read at each render, not observed. While it is on, it overwrites `aria-setsize` and `aria-posinset` from the server.
+- With two lists in one scroller, a newer `reveal()` or restore of the reader's place in one list ends a pending one in the other.
+- The reader's place is not kept when a frame is replaced without morphing, or on back and forward navigation.
+- Tables (`tbody > tr`) and grids are not supported.
+- Drag and drop, selection and grouped lists are left to the application.
 
 ## Accessibility, unverified
 
@@ -25,3 +220,17 @@ Move through the rows with VoiceOver (Control-Option-Right Arrow, or Tab), far e
 The default stays off until the result is recorded here.
 
 Result: not yet checked.
+
+## Development
+
+```sh
+npm ci
+npx playwright install
+npm run check
+```
+
+`npm run check` lints, checks formatting and types, builds, and runs the unit and browser tests. For one browser test file, run `npm run test:browser -- refresh.spec --project=chromium`.
+
+## License
+
+[MIT](LICENSE)
