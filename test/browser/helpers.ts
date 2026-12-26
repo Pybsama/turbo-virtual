@@ -238,6 +238,32 @@ export async function goTo(page: Page, key: string, offset = 0, listId = "list")
   await expectPlace(page, key, offset, listId);
 }
 
+/**
+ * Scrolls 60000 px down with the wheel, again when the browser undoes it, and answers
+ * the place where that ends.
+ */
+export async function wheelAway(page: Page): Promise<{ key: string; offset: number }> {
+  await page.locator("#list").hover({ position: { x: 5, y: 300 } });
+  await expect
+    .poll(async () => {
+      const number = Number((await place(page))?.key.replace("row-", ""));
+      if (number <= 900) await page.mouse.wheel(0, 60_000);
+      return number;
+    })
+    .toBeGreaterThan(900);
+  await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+  let last = await place(page);
+  // The wheel can still be scrolling.
+  await expect
+    .poll(async () => {
+      const before = last;
+      last = await place(page);
+      return before?.key === last?.key && before?.offset === last?.offset;
+    })
+    .toBe(true);
+  return last!;
+}
+
 /** Keys of the rows in the DOM, placeholders included, in DOM order. */
 export async function mountedKeys(page: Page, listId = "list"): Promise<string[]> {
   return (await measure(page, listId)).rows.map((row) => row.key);

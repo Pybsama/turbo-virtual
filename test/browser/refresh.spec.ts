@@ -1,0 +1,409 @@
+import { expect, test, type Page } from "@playwright/test";
+import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-element.ts";
+import {
+  expectPlace,
+  type Fixture,
+  goTo,
+  type ListOptions,
+  mountedKeys,
+  openList,
+  place,
+  toEnd,
+  wheelAway,
+} from "./helpers.ts";
+
+declare global {
+  interface Window {
+    /** Rows that were mounted before the refresh. */
+    tagged: Element[];
+    /** Ids of the elements Turbo has morphed. */
+    morphed: string[];
+  }
+}
+
+const errors: Error[] = [];
+
+test.beforeEach(({ page }) => {
+  errors.length = 0;
+  page.on("pageerror", (error) => errors.push(error));
+});
+
+test.afterEach(() => {
+  expect(errors).toEqual([]);
+});
+
+/** Opens a list at row-264, with focus on the next row and a draft in it. */
+async function setUp(page: Page, options: ListOptions): Promise<Fixture> {
+  const fixture = await openList(page, options);
+  await goTo(page, "row-264", 30);
+  await fixture.row("row-265").focus();
+  await input(fixture).evaluate((element: HTMLInputElement) => {
+    element.value = "draft";
+  });
+  await page.evaluate(() => {
+    window.tagged = [...document.querySelectorAll("#rows > li")];
+    window.morphed = [];
+    document.addEventListener("turbo:morph-element", ({ target }) => {
+      window.morphed.push((target as Element).id);
+    });
+  });
+  await expectPlace(page, "row-264", 30);
+  return fixture;
+}
+
+const input = ({ row }: Fixture) => row("row-265").locator("input");
+
+/** Refreshes, and waits until rows have been fetched again. */
+async function refreshRows(
+  page: Page,
+  { refresh }: Fixture,
+  how?: "frame" | "page",
+): Promise<void> {
+  const loaded = page.waitForResponse((response) => new URL(response.url()).pathname === "/rows");
+  await refresh(1, how);
+  await (await loaded).finished();
+}
+
+const timesMorphed = (page: Page, id: string) =>
+  page.evaluate((id) => window.morphed.filter((morphed) => morphed === id).length, id);
+
+const taggedRowsKept = (page: Page) =>
+  page.evaluate(() => window.tagged.length > 10 && window.tagged.every((row) => row.isConnected));
+
+for (const mode of ["frame", "page"] as const) {
+  test.describe(`${mode} refresh`, () => {
+    test("unchanged", async ({ page }) => {
+      const fixture = await setUp(page, { mode });
+      await refreshRows(page, fixture);
+      await expectPlace(page, "row-264", 30);
+      await expect(fixture.row("row-265")).toBeFocused();
+      expect(await taggedRowsKept(page)).toBe(true);
+      await expect(input(fixture)).toHaveValue("draft");
+    });
+
+    test("content changed", async ({ page }) => {
+      const fixture = await setUp(page, { mode });
+      await fixture.admin("bump", { id: "row-264" });
+      await refreshRows(page, fixture);
+      await expect(fixture.row("row-264").locator(".t")).toHaveText("cards row-264 rev 1");
+      await expectPlace(page, "row-264", 30);
+      await expect(fixture.row("row-265")).toBeFocused();
+      expect(await taggedRowsKept(page)).toBe(true);
+      await expect(input(fixture)).toHaveValue("draft");
+    });
+
+    test("reordered", async ({ page }) => {
+      const fixture = await setUp(page, { mode });
+      await fixture.admin("move", { from: 1500, to: 10 });
+      await refreshRows(page, fixture);
+      await expect(fixture.row("row-265")).toHaveAttribute("data-index", "265");
+      await expectPlace(page, "row-264", 30);
+      await expect(fixture.row("row-265")).toBeFocused();
+      await expect(input(fixture)).toHaveValue("draft");
+      await fixture.expectKeysMatchServer();
+    });
+
+    test("anchor removed", async ({ page }) => {
+      const fixture = await setUp(page, { mode });
+      await fixture.admin("remove", { id: "row-264" });
+      await refreshRows(page, fixture);
+      await expect(fixture.row("row-264")).not.toBeAttached();
+      await expectPlace(page, "row-265", 30);
+      await expect(fixture.row("row-265")).toBeFocused();
+    });
+
+    test("focused row removed", async ({ page }) => {
+      const fixture = await setUp(page, { mode });
+      await fixture.admin("remove", { id: "row-265" });
+      await refreshRows(page, fixture);
+      await expect(fixture.row("row-265")).not.toBeAttached();
+      await expectPlace(page, "row-264", 30);
+      await expect(fixture.row("row-266")).toBeFocused();
+    });
+
+    test("emptied", async ({ page }) => {
+      const fixture = await setUp(page, { mode });
+      await fixture.admin("empty");
+      await fixture.refresh();
+      await expect(page.locator("#rows > *")).toHaveCount(0);
+      await expect(page.locator(".summary")).toHaveText(/^0 items/);
+    });
+
+    test("a refresh during a restore", async ({ page }) => {
+      const fixture = await setUp(page, { mode });
+      const { admin, list, refresh, row } = fixture;
+      await admin("delay", { ms: 800 });
+      // Shows below that the rows of the second refresh have arrived.
+      await admin("bump", { id: "row-267" });
+      await admin("move", { from: 1500, to: 10 });
+      await refresh();
+      await expect.poll(() => timesMorphed(page, "list")).toBe(1);
+      await expect(row("row-267").locator(".t")).toHaveText("cards row-267 rev 0");
+      await admin("bump", { id: "row-267" });
+      const { version } = await admin("move", { from: 1400, to: 20 });
+      await refresh();
+      await expect(row("row-267").locator(".t")).toHaveText("cards row-267 rev 2");
+      expect(await timesMorphed(page, "list")).toBe(2);
+      await expect(list).toHaveAttribute("version", version);
+      await expectPlace(page, "row-264", 30);
+      await expect(row("row-265")).toBeFocused();
+    });
+
+    test("the edited row itself changes", async ({ page }) => {
+      const fixture = await setUp(page, { mode });
+      const { admin, row } = fixture;
+      const text = row("row-265").locator(".t");
+      await input(fixture).focus();
+      await input(fixture).evaluate((element: HTMLInputElement) => {
+        element.value = "";
+      });
+      await page.keyboard.type("draft");
+      await input(fixture).evaluate((element: HTMLInputElement) => element.select());
+      await admin("bump", { id: "row-265" });
+      await admin("bump", { id: "row-266" });
+      await refreshRows(page, fixture);
+      // On the same page as row-265.
+      await expect(row("row-266").locator(".t")).toHaveText("cards row-266 rev 1");
+      await expect(input(fixture)).toHaveValue("draft");
+      await expect(input(fixture)).toBeFocused();
+      expect(
+        await input(fixture).evaluate((element: HTMLInputElement) => [
+          element.selectionStart,
+          element.selectionEnd,
+        ]),
+      ).toEqual([0, 5]);
+      await expect(text).toHaveText("cards row-265 rev 0");
+      await row("row-266").focus();
+      await expect(text).toHaveText("cards row-265 rev 1");
+    });
+
+    test("a pinned row moves while off screen", async ({ page }) => {
+      const fixture = await setUp(page, { mode });
+      await input(fixture).focus();
+      await wheelAway(page);
+      await fixture.admin("move", { from: 264, to: 266 });
+      await refreshRows(page, fixture);
+      await expect(fixture.row("row-265")).toHaveAttribute("data-index", "266");
+      await expect(input(fixture)).toBeFocused();
+    });
+
+    test("two lists", async ({ page }) => {
+      const fixture = await setUp(page, { mode, twin: true });
+      await toEnd(page, "list-2");
+      const other = (await place(page, "list-2"))!;
+      const keys = await mountedKeys(page, "list-2");
+      await fixture.admin("move", { from: 1500, to: 10 });
+      await refreshRows(page, fixture);
+      await expect(fixture.row("row-265")).toHaveAttribute("data-index", "265");
+      await expectPlace(page, "row-264", 30);
+      await expectPlace(page, other.key, other.offset, "list-2");
+      expect(await mountedKeys(page, "list-2")).toEqual(keys);
+    });
+
+    test("a small scroll just before a refresh", async ({ page }) => {
+      const fixture = await setUp(page, { mode });
+      await fixture.list.hover({ position: { x: 5, y: 300 } });
+      await page.mouse.wheel(0, 7);
+      await refreshRows(page, fixture);
+      await expectPlace(page, "row-264", 37);
+    });
+
+    test("pinned and scrolled away", async ({ page }) => {
+      const fixture = await setUp(page, { mode });
+      await input(fixture).focus();
+      const { key, offset } = await wheelAway(page);
+      await fixture.admin("move", { from: 1500, to: 10 });
+      await refreshRows(page, fixture);
+      await expect(fixture.row("row-265")).toHaveAttribute("data-index", "265");
+      await expectPlace(page, key, offset);
+      await expect(input(fixture)).toBeFocused();
+      await expect(input(fixture)).toHaveValue("draft");
+    });
+
+    test("other content in the host is updated", async ({ page }) => {
+      const fixture = await setUp(page, { mode });
+      await fixture.admin("remove", { id: "row-264" });
+      await fixture.refresh();
+      await expect(page.locator(".summary")).toHaveText(/^1999 items/);
+    });
+
+    test("the list itself is not morphed", async ({ page }) => {
+      const fixture = await setUp(page, { mode });
+      await refreshRows(page, fixture);
+      await expect.poll(() => timesMorphed(page, "list")).toBe(1);
+      expect(await timesMorphed(page, "rows")).toBe(0);
+    });
+
+    test("the wheel wins over a restore", async ({ page }) => {
+      const { admin, list, refresh } = await setUp(page, { mode });
+      const scrollTop = () => list.evaluate((host) => host.scrollTop);
+      const before = await scrollTop();
+      await list.hover({ position: { x: 5, y: 300 } });
+      await admin("delay", { ms: 600 });
+      // Shows below that loading has settled.
+      await admin("bump", { id: "row-310" });
+      await admin("move", { from: 1500, to: 10 });
+      await refresh();
+      await page.mouse.wheel(0, 2000);
+      await expect.poll(scrollTop).toBeGreaterThanOrEqual(before + 1500);
+      await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+      await expect(page.locator("#row-310 .t")).toHaveText("cards row-310 rev 1");
+      expect((await place(page))!.key).not.toBe("row-264");
+      expect(await scrollTop()).toBeGreaterThanOrEqual(before + 1500);
+    });
+  });
+}
+
+test("a page refresh reaches a list inside a reloadable frame", async ({ page }) => {
+  const fixture = await setUp(page, { mode: "frame" });
+  const { version } = await fixture.admin("move", { from: 1500, to: 10 });
+  await refreshRows(page, fixture, "page");
+  await expect(fixture.list).toHaveAttribute("version", version);
+  await expect(fixture.row("row-265")).toHaveAttribute("data-index", "265");
+  await expectPlace(page, "row-264", 30);
+  await expect(fixture.row("row-265")).toBeFocused();
+});
+
+test("new keys set by a script count as a refresh", async ({ page }) => {
+  const fixture = await setUp(page, {});
+  const { keys, version } = await fixture.admin("move", { from: 1500, to: 10 });
+  await fixture.list.evaluate(
+    (host, [keys, version]) => {
+      // Its scroll event is still to come.
+      host.scrollTop += 7;
+      host.setAttribute("keys", keys);
+      host.setAttribute("version", version);
+    },
+    [JSON.stringify(keys), version] as const,
+  );
+  await expect(fixture.row("row-265")).toHaveAttribute("data-index", "265");
+  await expectPlace(page, "row-264", 37);
+  await expect(fixture.row("row-265")).toBeFocused();
+});
+
+test("rows in view stay mounted when many are added above", async ({ page }) => {
+  const fixture = await setUp(page, {});
+  for (let n = 0; n < 60; n++) await fixture.admin("prepend");
+  await refreshRows(page, fixture);
+  await expect(fixture.row("row-265")).toHaveAttribute("data-index", "324");
+  await expectPlace(page, "row-264", 30);
+  expect(await taggedRowsKept(page)).toBe(true);
+});
+
+test("a focused row that moves keeps focus and draft without moveBefore", async ({ page }) => {
+  await page.addInitScript(() => {
+    delete (Element.prototype as Partial<Element>).moveBefore;
+  });
+  const { admin, refresh, row } = await openList(page);
+  const note = row("row-5").locator("input");
+  await note.focus();
+  await page.keyboard.type("draft");
+  // On the first page, so the refresh itself brings the new content.
+  await admin("bump", { id: "row-5" });
+  await admin("bump", { id: "row-6" });
+  await admin("move", { from: 4, to: 1 });
+  await refresh();
+  await expect(row("row-6").locator(".t")).toHaveText("cards row-6 rev 1");
+  await expect(row("row-5")).toHaveAttribute("data-index", "1");
+  await expect(note).toBeFocused();
+  await expect(note).toHaveValue("draft");
+  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 0");
+});
+
+test("a reveal goes on through a refresh", async ({ page }) => {
+  const { admin, list, refresh, row } = await openList(page);
+  await admin("hold");
+  const revealed = list.evaluate(
+    async (host: TurboVirtualListElement) => (await host.reveal("row-900", { align: "end" }))?.id,
+  );
+  await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
+  await admin("move", { from: 1500, to: 10 });
+  await refresh();
+  await admin("release");
+  expect(await revealed).toBe("row-900");
+  await expect(row("row-900")).toHaveAttribute("data-index", "900");
+  await expect(row("row-900")).toBeInViewport({ ratio: 0.95 });
+  await expect(row("row-902")).not.toBeInViewport();
+});
+
+test("focus waits for a neighbor that is not mounted", async ({ page }) => {
+  const fixture = await setUp(page, {});
+  const { admin, row } = fixture;
+  const { key, offset } = await wheelAway(page);
+  await expect(row("row-266")).not.toBeAttached();
+  await admin("remove", { id: "row-265" });
+  await admin("hold");
+  await fixture.refresh();
+  await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
+  await admin("release");
+  await expect(row("row-266")).toBeFocused();
+  await expect(row("row-265")).not.toBeAttached();
+  await expectPlace(page, key, offset);
+});
+
+test("focus that has moved on is not taken back", async ({ page }) => {
+  const fixture = await setUp(page, {});
+  const { admin, row } = fixture;
+  await wheelAway(page);
+  await admin("remove", { id: "row-265" });
+  // So that the neighbor has to be fetched.
+  for (let n = 266; n <= 700; n++) await admin("remove", { id: `row-${n}` });
+  await admin("hold");
+  await fixture.refresh();
+  await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
+  const elsewhere = row((await place(page))!.key).locator("button");
+  await elsewhere.focus();
+  await admin("release");
+  await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+  await expect(elsewhere).toBeFocused();
+  await expect(row("row-701")).not.toBeAttached();
+});
+
+test("focus returns to the same control when its row is rebuilt", async ({ page }) => {
+  const { admin, list, refresh, row } = await openList(page);
+  // Focus pins no row here, so the row is updated under the reader.
+  await list.evaluate((host) => host.setAttribute("pin", "[data-keep]"));
+  await page.evaluate(() => {
+    // Without it, the row's content is replaced.
+    Object.assign(window, { Turbo: { ...window.Turbo, morphElements: undefined } });
+  });
+  const button = row("row-5").locator("button");
+  await button.focus();
+  await button.evaluate((element) => Object.assign(element, { original: true }));
+  await admin("bump", { id: "row-5" });
+  // The refresh would otherwise set the attribute back to the server's.
+  await list.evaluate((host) => {
+    host.addEventListener("turbo:before-morph-attribute", (event) => {
+      if ((event as CustomEvent<{ attributeName: string }>).detail.attributeName === "pin") {
+        event.preventDefault();
+      }
+    });
+  });
+  await refresh();
+  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 1");
+  await expect(button).toBeFocused();
+  expect(await button.evaluate((element) => "original" in element)).toBe(false);
+});
+
+test("a list at its start stays there when rows are added", async ({ page }) => {
+  const fixture = await openList(page, { kind: "feed" });
+  await fixture.admin("prepend");
+  await fixture.refresh();
+  await expect(fixture.row("row-501")).toBeInViewport();
+  expect(await fixture.list.evaluate((host) => host.scrollTop)).toBe(0);
+});
+
+test("a list at its end stays there when rows are added", async ({ page }) => {
+  const fixture = await openList(page, { kind: "thread" });
+  await expect(fixture.row("row-500")).toBeInViewport();
+  await fixture.admin("append");
+  await fixture.refresh();
+  await expect(fixture.row("row-501")).toBeInViewport({ ratio: 0.95 });
+});
+
+test("a refresh leaves the browser's scroll anchoring off", async ({ page }) => {
+  const fixture = await setUp(page, {});
+  // Turbo takes away the style the element has set on the host.
+  await refreshRows(page, fixture);
+  await expect.poll(() => fixture.list.evaluate((host) => host.style.overflowAnchor)).toBe("none");
+});

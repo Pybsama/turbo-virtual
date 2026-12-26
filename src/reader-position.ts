@@ -65,6 +65,21 @@ export class ReaderPosition {
     return this.#place.last;
   }
 
+  /**
+   * The place to {@link ReaderPosition.restore} after a change that is about to be made:
+   * the one being restored already, or else the one in the DOM. Null for a reader at
+   * the edge where the list opens, who stays there.
+   */
+  get current(): Place | null {
+    const { pending, last, lastAtEdge } = this.#place;
+    const virtualizer = this.#virtualizer;
+    if (!virtualizer || this.isHidden) return pending ?? (lastAtEdge ? null : last);
+    const moved = this.#hasMoved();
+    if (pending && !moved) return pending;
+    if (this.#isAtEdge(virtualizer) || (lastAtEdge && !moved)) return null;
+    return readPlace(this.#options.list, this.#scrollerTop());
+  }
+
   /** Whether there is no window to work out, as the scroller has no height. */
   get isHidden(): boolean {
     // Shown again, virtual-core has no window either until it hears of it.
@@ -131,7 +146,7 @@ export class ReaderPosition {
   /** Starts revealing a row. Every render from now on brings it closer. */
   reveal(key: string, options: RevealOptions): Promise<HTMLElement | null> {
     // Or scrolling from before this call would read as the reader taking over.
-    if (this.#virtualizer && !this.isHidden) this.#catchUp(this.#virtualizer);
+    this.catchUp();
     this.release();
     this.#reveal = new Reveal(key, options);
     this.#place.pending = { key, offset: 0 };
@@ -147,15 +162,42 @@ export class ReaderPosition {
     reveal?.settle(null);
   }
 
-  /** Call when rows have joined or left the list. */
-  keysChanged(): void {
+  /** Brings the reader back to a place, over the next renders. Null leaves them be. */
+  restore(place: Place | null): void {
     const { pending } = this.#place;
-    if (pending && this.#options.indexOf(pending.key) === -1) this.release();
+    // A reveal of a row that is still there goes on.
+    if (pending && pending.key === place?.key) return;
+    this.release();
+    this.#place.pending = place;
+  }
+
+  /**
+   * Scrolls to about where the place being restored is, before a render. Rendering
+   * the old offset first would unmount the rows in view when they have moved far.
+   */
+  approach(): void {
+    const { pending } = this.#place;
+    const virtualizer = this.#virtualizer;
+    if (!pending || !virtualizer || this.isHidden) return;
+    const index = this.#options.indexOf(pending.key);
+    const [start] = virtualizer.getOffsetForIndex(index, "start") ?? [];
+    if (start === undefined) return;
+    virtualizer.scrollToOffset(start + pending.offset);
+    this.#reportOffset();
+  }
+
+  /**
+   * Takes in scrolling whose event may be still to come. Call before the list changes:
+   * the end of the list is then no longer where the reader left it.
+   */
+  catchUp(): void {
+    if (!this.#virtualizer || this.isHidden) return;
+    if (this.#noticeScroll(this.#virtualizer)) this.#reportOffset();
   }
 
   /** Call at the start of a render, before the window is read. */
   beforeRender(virtualizer: ListVirtualizer): void {
-    this.#catchUp(virtualizer);
+    this.catchUp();
     if (this.#scrollOwed) {
       this.#scrollOwed = false;
       virtualizer.scrollToOffset(virtualizer.scrollOffset ?? 0);
@@ -188,16 +230,16 @@ export class ReaderPosition {
     return Math.abs(scrollTop - this.endOffset(virtualizer)) <= 1;
   }
 
-  /** Takes in scrolling whose event may be still to come. */
-  #catchUp(virtualizer: ListVirtualizer): void {
-    if (this.#noticeScroll(virtualizer)) this.#reportOffset();
+  /** Whether someone else has scrolled since this was last noted. */
+  #hasMoved(): boolean {
+    return Math.abs(this.#scroller.scrollTop - this.#settledAt) > 1;
   }
 
   /** Notes, and answers, whether someone else has scrolled since this was last noted. */
   #noticeScroll(virtualizer: ListVirtualizer): boolean {
     // An event for our own scrolling can come after the next resize: the end has
     // then moved, but the reader has not.
-    const moved = Math.abs(this.#scroller.scrollTop - this.#settledAt) > 1;
+    const moved = this.#hasMoved();
     if (moved) {
       this.release();
       this.#settledAt = this.#scroller.scrollTop;

@@ -67,7 +67,7 @@ export class Renderer {
   ): RenderResult {
     const { style } = this.#list;
     // First, so that the scroll position is not clamped while rows change.
-    style.minHeight = `${total}px`;
+    this.reserve(total);
 
     const { mounted, removed } = this.#removeUnwanted(new Set(items.map((item) => item.key)));
     const rows = new Map<string, HTMLElement>();
@@ -103,6 +103,11 @@ export class Renderer {
     style.paddingTop = `${(items[0]?.start ?? margin) - margin}px`;
     style.paddingBottom = `${Math.max(0, total - (previousEnd - margin))}px`;
     return { rows, removed };
+  }
+
+  /** Makes the list at least `total` px high, so that it can be scrolled that far. */
+  reserve(total: number): void {
+    this.#list.style.minHeight = `${total}px`;
   }
 
   /** Whether `row` stands in for a row whose HTML is not loaded. */
@@ -191,7 +196,8 @@ export class Renderer {
   }
 }
 
-function parseRow(html: string): HTMLElement {
+/** Builds a row from its HTML. */
+export function parseRow(html: string): HTMLElement {
   const template = document.createElement("template");
   template.innerHTML = html;
   return template.content.firstElementChild as HTMLElement;

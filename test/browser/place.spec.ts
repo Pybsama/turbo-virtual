@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-element.ts";
-import { expectPlace, goTo, openList, place, toEnd } from "./helpers.ts";
+import { expectPlace, goTo, openList, place, toEnd, wheelAway } from "./helpers.ts";
 
 type RevealOptions = Parameters<TurboVirtualListElement["reveal"]>[1];
 
@@ -19,18 +19,6 @@ const reveal = (page: Page, key: string, options?: RevealOptions) =>
   );
 
 const rowNumber = async (page: Page) => Number((await place(page))?.key.replace("row-", ""));
-
-/** Scrolls 60000 px down with the wheel, again when the browser undoes it. */
-async function wheelAway(page: Page): Promise<void> {
-  await page.locator("#list").hover({ position: { x: 5, y: 300 } });
-  await expect
-    .poll(async () => {
-      const number = await rowNumber(page);
-      if (number <= 900) await page.mouse.wheel(0, 60_000);
-      return number;
-    })
-    .toBeGreaterThan(900);
-}
 
 /** Sets the list's `display` and waits until resize observers have seen the result. */
 const setDisplay = (page: Page, display: "none" | "", scrollBy = 0) =>

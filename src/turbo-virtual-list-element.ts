@@ -12,10 +12,12 @@ import { observeLayout } from "./observe-layout.ts";
 import type { PageSource } from "./page-loader.ts";
 import type { Place } from "./place.ts";
 import { ReaderPosition } from "./reader-position.ts";
+import { Refresh } from "./refresh.ts";
 import { Renderer } from "./renderer.ts";
 import type { RevealOptions } from "./reveal.ts";
 import { RowHeights } from "./row-height.ts";
 import { RowPages } from "./row-pages.ts";
+import { connectTurbo, type TurboHost } from "./turbo-adapter.ts";
 
 const OVERSCAN = 5;
 const DEFAULT_PIN = ":focus-within, [data-turbo-virtual-pin]";
@@ -26,17 +28,19 @@ type ListVirtualizer = Virtualizer<HTMLElement, HTMLElement, string>;
  * `<turbo-virtual-list>`: windows the rows of a server-rendered list. Only rows
  * near the viewport are in the DOM; the rest are fetched in pages from `src`.
  */
-export class TurboVirtualListElement extends HTMLElement {
+export class TurboVirtualListElement extends HTMLElement implements TurboHost {
   static observedAttributes: string[] = ["keys", "version", "src", "pin"];
 
   #customSource: PageSource | null = null;
   #httpSource: PageSource | null = null;
 
   // Set by #start and valid until #stop.
+  #list!: HTMLElement;
   #renderer!: Renderer;
   #pages!: RowPages;
   #pins!: PinnedRows;
   #position!: ReaderPosition;
+  #refresh!: Refresh;
   #keys = new KeyList();
   /** Aborted by #stop; null while the element leaves its markup alone. */
   #running: AbortController | null = null;
@@ -48,7 +52,7 @@ export class TurboVirtualListElement extends HTMLElement {
   #renderAgain = false;
 
   #connected = false;
-  #attributesQueued = false;
+  #updateQueued = false;
   #srcChanged = false;
 
   /** Replace the page source. Defaults to {@link HttpPageSource} on `src`. */
@@ -99,24 +103,24 @@ export class TurboVirtualListElement extends HTMLElement {
     // Until then, connectedCallback is still to come and reads them all.
     if (!this.#connected) return;
     this.#srcChanged ||= name === "src";
-    if (this.#attributesQueued) return;
-    // `keys` and `version` change together; act once, when both are in.
-    this.#attributesQueued = true;
-    queueMicrotask(() => {
-      const restart = this.#srcChanged || !this.#virtualizer;
-      this.#attributesQueued = false;
-      this.#srcChanged = false;
-      if (!this.#connected) return;
-      if (restart) {
-        this.#stop();
-        this.#start();
-      } else {
-        const attributes = this.#attempt(() => this.#readAttributes());
-        if (!attributes) return;
-        this.#pins.selector = attributes.pin;
-        this.#applyKeys(attributes.keys);
-      }
-    });
+    if (name === "keys" || name === "version") this.refreshStarting();
+    else this.#queueUpdate();
+  }
+
+  /** @internal */
+  get list(): HTMLElement {
+    return this.#list;
+  }
+
+  /** @internal */
+  refreshStarting(): void {
+    if (this.#running) this.#refresh.begin();
+    this.#queueUpdate();
+  }
+
+  /** @internal */
+  refreshRows(html: string[]): void {
+    this.#refresh.receive(html);
   }
 
   /** The element that scrolls. */
@@ -130,11 +134,40 @@ export class TurboVirtualListElement extends HTMLElement {
 
   // ---- Lifecycle -----------------------------------------------------------
 
+  /**
+   * Acts on new attributes and rows, once for all that change together. A morph is
+   * synchronous, so by then it has finished.
+   */
+  #queueUpdate(): void {
+    if (this.#updateQueued) return;
+    this.#updateQueued = true;
+    queueMicrotask(() => {
+      const restart = this.#srcChanged || !this.#running;
+      this.#updateQueued = false;
+      this.#srcChanged = false;
+      if (!this.#connected) return;
+      if (restart) {
+        this.#stop();
+        this.#start();
+        return;
+      }
+      const attributes = this.#attempt(() => this.#readAttributes());
+      if (!attributes) {
+        this.#refresh.abandon();
+        return;
+      }
+      this.#pins.selector = attributes.pin;
+      if (this.#refresh.isUnderWay) this.#applyRefresh(attributes.keys);
+      this.#render();
+    });
+  }
+
   #start(): void {
     const markup = this.#attempt(() => this.#readMarkup());
     if (!markup) return;
     const { list, renderer, keys, pin, src } = markup;
 
+    this.#list = list;
     this.#renderer = renderer;
     this.#keys = keys;
     this.#pins = new PinnedRows(list, pin);
@@ -157,6 +190,15 @@ export class TurboVirtualListElement extends HTMLElement {
       isUnavailable: (key) => this.#pages.unavailable(key),
       signal,
     });
+    this.#refresh = new Refresh({
+      list,
+      pages: this.#pages,
+      pins: this.#pins,
+      position: this.#position,
+      isPlaceholder: (row) => renderer.isPlaceholder(row),
+      onChange: () => this.#render(),
+    });
+    signal.addEventListener("abort", connectTurbo(this));
 
     const restored = renderer.clear();
     this.#pages.add([...list.children].map((row) => ({ key: row.id, html: row.outerHTML })));
@@ -164,7 +206,7 @@ export class TurboVirtualListElement extends HTMLElement {
     if (restored) this.#pages.markStale();
 
     list.style.boxSizing = "border-box";
-    this.#scroller.style.overflowAnchor = "none";
+    this.#turnOffScrollAnchoring();
     this.#layoutChanged(signal);
     observeLayout(this, this.#scroller, list, () => this.#layoutChanged(signal), signal);
     this.#pins.observe(
@@ -181,6 +223,11 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#position.release();
     this.#virtualizer = null;
     this.#pages.reset();
+  }
+
+  /** The browser would correct the offset for changes the element corrects it for. */
+  #turnOffScrollAnchoring(): void {
+    this.#scroller.style.overflowAnchor = "none";
   }
 
   /** Checks everything the element needs before it touches the DOM. */
@@ -293,13 +340,18 @@ export class TurboVirtualListElement extends HTMLElement {
       [...new Set([...defaultRangeExtractor(range), ...pinned])].toSorted((a, b) => a - b);
   }
 
-  /** Takes over a new order or membership of rows. */
-  #applyKeys(keys: KeyList): void {
+  /** Takes over the server's rows. The caller renders. */
+  #applyRefresh(keys: KeyList): void {
+    this.#position.catchUp();
+    const previous = this.#keys;
     this.#keys = keys;
-    this.#position.keysChanged();
-    this.#pages.replaceKeys(keys);
-    this.#virtualizer?.setOptions(this.#options());
-    this.#render();
+    this.#refresh.apply(keys, previous);
+    // A morph of the host has removed it.
+    this.#turnOffScrollAnchoring();
+    if (!this.#virtualizer) return;
+    this.#virtualizer.setOptions(this.#options());
+    this.#renderer.reserve(this.#virtualizer.getTotalSize());
+    this.#position.approach();
   }
 
   /** Brings the DOM in line with the window. Safe to call at any time. */
@@ -318,6 +370,7 @@ export class TurboVirtualListElement extends HTMLElement {
         if (this.#renderAgain) continue;
         this.#pages.want(virtualizer.getVirtualItems().map((item) => item.index));
         this.#position.afterRender(virtualizer, rows);
+        this.#refresh.afterRender(rows);
       }
     } finally {
       this.#rendering = false;

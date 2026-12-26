@@ -46,11 +46,7 @@ export class PinnedRows {
   selector: string;
   readonly #list: HTMLElement;
   #keys: ReadonlySet<string> = new Set();
-  /**
-   * The row that lost focus because the list was hidden, not because the reader left.
-   * It stays pinned, and so is not updated, until focus next enters the list.
-   */
-  #blurred: string | null = null;
+  #held: string | null = null;
 
   constructor(list: HTMLElement, selector: string) {
     this.#list = list;
@@ -60,6 +56,19 @@ export class PinnedRows {
   /** As of the last {@link PinnedRows.update}. */
   get keys(): ReadonlySet<string> {
     return this.#keys;
+  }
+
+  /** The row given to {@link PinnedRows.hold}, while that counts. */
+  get held(): string | null {
+    return this.#held;
+  }
+
+  /**
+   * Pins a row that has no focus, though not because the reader left it, until focus
+   * next enters the list. Null lets go of it. Counts from the next update.
+   */
+  hold(key: string | null): void {
+    this.#held = key;
   }
 
   /** Works the pinned rows out from the DOM. Answers whether they have changed. */
@@ -82,7 +91,7 @@ export class PinnedRows {
     this.#list.addEventListener(
       "focusin",
       () => {
-        this.#blurred = null;
+        this.#held = null;
         check();
       },
       { signal },
@@ -91,7 +100,7 @@ export class PinnedRows {
       "focusout",
       ({ target, relatedTarget }) => {
         const key = keyOf(rowOf(this.#list, target as Node) ?? this.#list);
-        if (isHidden() && this.#keys.has(key)) this.#blurred = key;
+        if (isHidden() && this.#keys.has(key)) this.#held = key;
         // Focus moving inside the list is judged on arrival: in between, no row has
         // it, and a row that is only passed through would be updated.
         else if (!this.#list.contains(relatedTarget as Node | null)) check();
@@ -105,7 +114,7 @@ export class PinnedRows {
 
   #read(): Set<string> {
     const keys = pinnedKeys(this.#list, this.selector);
-    if (this.#blurred !== null) keys.add(this.#blurred);
+    if (this.#held !== null) keys.add(this.#held);
     return keys;
   }
 }
