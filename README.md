@@ -93,7 +93,7 @@ When something required is missing or malformed, the element says so on the cons
 | `pin`               | `:focus-within, [data-turbo-virtual-pin]` | CSS selector of rows that stay in the DOM wherever the reader scrolls. It replaces the default, so repeat `:focus-within` to keep pinning the focused row. |
 | `announce-position` | off                                       | Boolean. Writes the position of rows as ARIA attributes; see [Accessibility, unverified](#accessibility-unverified).                                       |
 
-Changes to `src`, `keys`, `version` and `pin` take effect at once. New `keys` or `version` count as a refresh, also when a script sets them. Set `page-size`, `estimate`, `anchor` and `scroller` in the server's markup; the element does not watch them.
+Changes to `src`, `keys`, `version`, `pin` and `announce-position` take effect at once. New `keys` or `version` count as a refresh, also when a script sets them. Set `page-size`, `estimate`, `anchor` and `scroller` in the server's markup; the element does not watch them.
 
 ## Server contract
 
@@ -226,7 +226,7 @@ list.addEventListener("turbo-virtual:stale", (event) => {
 - For the page as scroller, use `scroller="window"`. A selector that matches `html` or `body` means the window too. A page whose `body` element is itself the scroll container is not supported.
 - When content above the element, inside an outer scroller, changes height outside a refresh, the element notices only at its next render.
 - A list that is hidden with `display: none` inside an outer scroller that stays visible is not detected as hidden.
-- `announce-position` is read at each render, not observed. While it is on, it overwrites `aria-setsize` and `aria-posinset` from the server.
+- While `announce-position` is on, it overwrites `aria-setsize` and `aria-posinset` from the server.
 - With two lists in one scroller, a newer `reveal()` or restore of the reader's place in one list ends a pending one in the other.
 - The reader's place is not kept when a frame is replaced without morphing, or on back and forward navigation.
 - Tables (`tbody > tr`) and grids are not supported.

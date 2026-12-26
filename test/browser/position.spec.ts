@@ -1,5 +1,4 @@
 import { expect, test, type Page } from "@playwright/test";
-import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-element.ts";
 import { type Fixture, goTo, openList, refreshRows } from "./helpers.ts";
 
 const errors: Error[] = [];
@@ -98,7 +97,7 @@ for (const mode of ["frame", "page"] as const) {
   });
 }
 
-test("removing announce-position removes the attributes on the next render", async ({ page }) => {
+test("announce-position takes effect at once", async ({ page }) => {
   const fixture = await openList(page, { announce: true });
   await goTo(page, "row-900");
   const pinned = fixture.row("row-900");
@@ -109,13 +108,13 @@ test("removing announce-position removes the attributes on the next render", asy
   await expect(hidden.first()).toBeAttached();
   await expect(pinned).toHaveAttribute("aria-posinset", "900");
 
-  await fixture.list.evaluate((host: TurboVirtualListElement) => {
-    host.removeAttribute("announce-position");
-    host.retry();
-  });
-
+  await fixture.list.evaluate((host) => host.removeAttribute("announce-position"));
   await expect(hidden).toHaveCount(0);
   await expect(page.locator(ARIA)).toHaveCount(0);
+
+  await fixture.list.evaluate((host) => host.setAttribute("announce-position", ""));
+  await expect(hidden.first()).toBeAttached();
+  await expect(pinned).toHaveAttribute("aria-posinset", "900");
 });
 
 test("a list that starts again takes the attributes off its rows", async ({ page }) => {
