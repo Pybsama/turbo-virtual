@@ -1,10 +1,12 @@
+import type { Scroller } from "./scroller.ts";
+
 /**
  * Calls `onChange` when the scroller changes size, or when anything beside the
  * list in `host` does, is added or is removed: that moves the list.
  */
 export function observeLayout(
   host: HTMLElement,
-  scroller: HTMLElement,
+  scroller: Scroller,
   list: HTMLElement,
   onChange: () => void,
   signal: AbortSignal,
@@ -12,7 +14,7 @@ export function observeLayout(
   const sizes = new ResizeObserver(onChange);
   const observeSizes = () => {
     sizes.disconnect();
-    sizes.observe(scroller);
+    scroller.observeSize(sizes);
     // Not the list itself, which every render resizes.
     for (const child of host.children) if (child !== list) sizes.observe(child);
   };

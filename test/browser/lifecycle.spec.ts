@@ -1,0 +1,236 @@
+import { type ElementHandle, expect, test, type Page } from "@playwright/test";
+import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-element.ts";
+import {
+  expectPlace,
+  goTo,
+  mountedKeys,
+  openList,
+  place,
+  refreshRows,
+  rowRequests,
+  toEnd,
+} from "./helpers.ts";
+
+const pageErrors: Error[] = [];
+const consoleErrors: string[] = [];
+
+test.beforeEach(({ page }) => {
+  pageErrors.length = 0;
+  consoleErrors.length = 0;
+  page.on("pageerror", (error) => pageErrors.push(error));
+  page.on("console", (message) => {
+    if (message.type() === "error") consoleErrors.push(message.text());
+  });
+});
+
+test.afterEach(() => {
+  expect(pageErrors).toEqual([]);
+});
+
+const placeholders = (page: Page) => page.locator("#rows > .placeholder");
+
+/** Waits until every mounted row has content and is the one its `data-index` says. */
+async function expectRealRows(page: Page): Promise<void> {
+  await expect(placeholders(page)).toHaveCount(0);
+  const mounted = await page.locator("#list").evaluate((host) => {
+    const keys = JSON.parse(host.getAttribute("keys")!) as string[];
+    return [...host.querySelectorAll("#rows > *")].map((row) => ({
+      id: row.id,
+      expected: keys[Number(row.getAttribute("data-index") ?? NaN)],
+    }));
+  });
+  expect(mounted.length).toBeGreaterThan(0);
+  expect(mounted.map((row) => row.id)).toEqual(mounted.map((row) => row.expected));
+}
+
+/** Waits until the list is at row-1, below whatever precedes it in the scroller. */
+const expectOpenedAtStart = (page: Page) =>
+  expect.poll(async () => (await place(page))?.key).toBe("row-1");
+
+test("a page restored from Turbo's snapshot starts clean", async ({ page }) => {
+  const { admin, list, row } = await openList(page);
+  await goTo(page, "row-900");
+  await admin("hold");
+  // The last rows of a page, so that the snapshot has both rows and placeholders.
+  await goTo(page, "row-920");
+  await expect(placeholders(page)).not.toHaveCount(0);
+
+  await page.evaluate(() => window.Turbo.visit("/other"));
+  await expect(page.getByRole("link", { name: "Back to the list" })).toBeVisible();
+  await admin("release");
+  await admin("bump", { id: "row-920" });
+
+  let loads = 0;
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/") loads++;
+  });
+  await page.goBack();
+  await expect(list).toBeAttached();
+  await expectOpenedAtStart(page);
+  await expectRealRows(page);
+  await goTo(page, "row-920");
+  // What the snapshot had of it is out of date.
+  await expect(row("row-920").locator(".t")).toHaveText("cards row-920 rev 1");
+  await expectRealRows(page);
+  expect(loads, "restored without the server").toBe(0);
+});
+
+test("a frame replaced without morphing starts from the top", async ({ page }) => {
+  const { list, refresh } = await openList(page, { mode: "frame-replace" });
+  await goTo(page, "row-900");
+  await refresh();
+  await expectOpenedAtStart(page);
+  expect(await list.evaluate((host) => host.scrollTop)).toBe(0);
+  await expectRealRows(page);
+});
+
+for (const mode of ["page", "frame"] as const) {
+  test(`a changed src is a new list (${mode})`, async ({ page }) => {
+    const { admin, expectKeysMatchServer, refresh } = await openList(page, { mode });
+    await goTo(page, "row-900", 30);
+    // Only the rows in the new markup can show from here on.
+    await admin("hold");
+    await admin("filter", { q: "1" });
+    await refresh();
+    await expectPlace(page, "row-1", 0);
+    await expectKeysMatchServer();
+    await expectRealRows(page);
+    expect((await mountedKeys(page)).slice(0, 3)).toEqual(["row-1", "row-10", "row-11"]);
+    expect((await admin("state")).held).toBe(0);
+    await admin("release");
+    await goTo(page, "row-1900");
+    await expectRealRows(page);
+  });
+}
+
+test("a changed src opens a thread at its end", async ({ page }) => {
+  const { admin, refresh, row } = await openList(page, { kind: "thread" });
+  await goTo(page, "row-100", 30);
+  await admin("hold");
+  await admin("filter", { q: "1" });
+  await refresh();
+  // The last of row-1 to row-500 with a 1 in it.
+  await expect(row("row-491")).toBeInViewport();
+  await expectRealRows(page);
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const bottom = (id: string) => document.getElementById(id)!.getBoundingClientRect().bottom;
+        return Math.abs(bottom("row-491") - bottom("list"));
+      }),
+    )
+    .toBeLessThanOrEqual(1);
+});
+
+test("a src changed by a script leaves no row of the old list", async ({ page }) => {
+  const { admin, list } = await openList(page);
+  await goTo(page, "row-900");
+  await admin("hold");
+  await list.evaluate((host) => host.setAttribute("src", `${host.getAttribute("src")}&other=1`));
+  await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
+  await expect(page.locator("#rows > :not(.placeholder)")).toHaveCount(0);
+  await admin("release");
+  await expectPlace(page, "row-1", 0);
+  await expectRealRows(page);
+});
+
+test("disconnecting stops everything", async ({ page }) => {
+  // A scroller that stays, and can still be scrolled.
+  const { admin, list } = await openList(page, { scroller: "outer", footer: 2000 });
+  let aborted = 0;
+  page.on("requestfailed", (request) => {
+    if (new URL(request.url()).pathname === "/rows") aborted++;
+  });
+  await admin("hold");
+  await page.locator("#scroller").evaluate((scroller) => {
+    scroller.scrollTop = 80_000;
+  });
+  await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
+  const { held } = await admin("state");
+  const host = (await list.elementHandle()) as ElementHandle<TurboVirtualListElement>;
+  // At once, as losing its content scrolls the scroller.
+  const before = await host.evaluate((host) => {
+    host.remove();
+    return [host.place, host.innerHTML];
+  });
+  await expect.poll(() => aborted).toBe(held);
+  await admin("release");
+  await page.locator("#scroller").evaluate(async (scroller) => {
+    const scrolled = new Promise((resolve) => {
+      scroller.addEventListener("scroll", resolve, { once: true });
+    });
+    scroller.scrollTop = scroller.scrollTop > 500 ? 100 : 900;
+    await scrolled;
+  });
+  await page.evaluate(() => window.Turbo.visit("/other"));
+  await expect(page.getByRole("link", { name: "Back to the list" })).toBeVisible();
+  expect(await host.evaluate((host) => [host.place, host.innerHTML])).toEqual(before);
+  expect(consoleErrors).toEqual([]);
+});
+
+test("moving the element keeps it working", async ({ page }) => {
+  const { list, row } = await openList(page);
+  await goTo(page, "row-900");
+  await list.evaluate((host) => {
+    document.body.append(document.createElement("section"));
+    document.querySelector("section")!.append(host);
+  });
+  await expectOpenedAtStart(page);
+  await expectRealRows(page);
+  await goTo(page, "row-1200", 30);
+  await expect(row("row-1200").locator(".t")).toHaveText("cards row-1200 rev 0");
+  await expectRealRows(page);
+  expect(consoleErrors).toEqual([]);
+});
+
+for (const scroller of ["outer", "window"] as const) {
+  test(`an end-anchored list in scroller=${scroller} falls back to start`, async ({ page }) => {
+    // Not in a frame: there the list starts twice on page load, with an error each time.
+    const { row } = await openList(page, { kind: "thread", scroller, footer: 300 });
+    await expectOpenedAtStart(page);
+    await expect(row("row-1").locator(".t")).toHaveText("thread row-1 rev 0");
+    await expectRealRows(page);
+    expect(consoleErrors).toHaveLength(1);
+    expect(consoleErrors[0]).toContain('anchor="end"');
+  });
+
+  test(`windows rows inside scroller=${scroller}`, async ({ page }) => {
+    const { row } = await openList(page, { scroller, footer: 300 });
+    await expectOpenedAtStart(page);
+    expect((await mountedKeys(page)).length).toBeLessThanOrEqual(40);
+    const requests = await rowRequests(page, () => toEnd(page));
+    expect(requests).toBeGreaterThan(0);
+    await expect(row("row-2000")).toBeInViewport();
+    await expect(row("row-2000").locator(".t")).toHaveText("cards row-2000 rev 0");
+    await expectRealRows(page);
+    expect((await mountedKeys(page)).length).toBeLessThanOrEqual(40);
+  });
+
+  test(`keeps place through a refresh with scroller=${scroller}`, async ({ page }) => {
+    const fixture = await openList(page, { scroller, footer: 300 });
+    const { admin, expectKeysMatchServer, row } = fixture;
+    const input = row("row-265").locator("input");
+    await goTo(page, "row-264", 30);
+    await row("row-265").focus();
+    await input.evaluate((element: HTMLInputElement) => {
+      element.value = "draft";
+    });
+    await expectPlace(page, "row-264", 30);
+    await admin("move", { from: 1500, to: 10 });
+    await refreshRows(page, fixture);
+    await expect(row("row-265")).toHaveAttribute("data-index", "265");
+    await expectPlace(page, "row-264", 30);
+    await expect(row("row-265")).toBeFocused();
+    await expect(input).toHaveValue("draft");
+    await expectKeysMatchServer();
+  });
+
+  test(`a changed src takes scroller=${scroller} back to the list's start`, async ({ page }) => {
+    const { admin, refresh } = await openList(page, { scroller, footer: 300 });
+    await goTo(page, "row-900", 30);
+    await admin("filter", { q: "1" });
+    await refresh();
+    await expectPlace(page, "row-1", 0);
+    await expectRealRows(page);
+  });
+}

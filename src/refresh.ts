@@ -52,6 +52,11 @@ export class Refresh {
     };
   }
 
+  /** The rows received and not yet applied. */
+  get rows(): readonly string[] {
+    return this.#rows;
+  }
+
   /** Takes the HTML of the rows the server sent along. */
   receive(rows: string[]): void {
     this.#rows = rows;

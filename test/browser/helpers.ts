@@ -306,6 +306,21 @@ export async function toEnd(page: Page, listId = "list"): Promise<void> {
     .toBe("at end");
 }
 
+/**
+ * Refreshes, and waits until the rows that were fetched again are rendered.
+ *
+ * @param visible - A row in view, which changes on the server to show that.
+ */
+export async function refreshRows(
+  page: Page,
+  { admin, refresh, row }: Fixture,
+  { how, visible = "row-267" }: { how?: "frame" | "page"; visible?: string } = {},
+): Promise<void> {
+  const { html } = await admin("bump", { id: visible });
+  await refresh(1, how);
+  await expect(row(visible).locator(".t")).toHaveText(/cards row-\d+ rev \d+/.exec(html!)![0]);
+}
+
 /** Counts `GET /rows` requests made while `action` runs. */
 export async function rowRequests(page: Page, action: () => Promise<void>): Promise<number> {
   let count = 0;

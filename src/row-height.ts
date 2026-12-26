@@ -1,6 +1,5 @@
-import type { VirtualItem, Virtualizer } from "@tanstack/virtual-core";
-
-type ListVirtualizer = Virtualizer<HTMLElement, HTMLElement, string>;
+import type { VirtualItem } from "@tanstack/virtual-core";
+import type { ListVirtualizer } from "./scroller.ts";
 
 /** Measures rows for virtual-core, and says which changes in height move the reader. */
 export class RowHeights {

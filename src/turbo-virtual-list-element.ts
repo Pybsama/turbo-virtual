@@ -1,10 +1,4 @@
-import {
-  defaultRangeExtractor,
-  observeElementRect,
-  Virtualizer,
-  type Range,
-  type VirtualizerOptions,
-} from "@tanstack/virtual-core";
+import { defaultRangeExtractor, Virtualizer, type Range } from "@tanstack/virtual-core";
 import { reportLoadError } from "./events.ts";
 import { PinnedRows } from "./focus.ts";
 import { HttpPageSource } from "./http-page-source.ts";
@@ -14,17 +8,16 @@ import type { PageSource } from "./page-loader.ts";
 import type { Place } from "./place.ts";
 import { ReaderPosition } from "./reader-position.ts";
 import { Refresh } from "./refresh.ts";
-import { Renderer } from "./renderer.ts";
+import { parseRow, Renderer } from "./renderer.ts";
 import type { RevealOptions } from "./reveal.ts";
 import { RowHeights } from "./row-height.ts";
 import { RowPages } from "./row-pages.ts";
+import { type ListOptions, type ListVirtualizer, Scroller } from "./scroller.ts";
 import { StaleList } from "./stale-list.ts";
 import { connectTurbo } from "./turbo-adapter.ts";
 
 const OVERSCAN = 5;
 const DEFAULT_PIN = ":focus-within, [data-turbo-virtual-pin]";
-
-type ListVirtualizer = Virtualizer<HTMLElement, HTMLElement, string>;
 
 /**
  * `<turbo-virtual-list>`: windows the rows of a server-rendered list. Only rows
@@ -38,6 +31,7 @@ export class TurboVirtualListElement extends HTMLElement {
 
   // Set by #start and valid until #stop.
   #list!: HTMLElement;
+  #scroller!: Scroller;
   #renderer!: Renderer;
   #pages!: RowPages;
   #pins!: PinnedRows;
@@ -55,7 +49,10 @@ export class TurboVirtualListElement extends HTMLElement {
 
   #connected = false;
   #updateQueued = false;
-  #srcChanged = false;
+  /** The `src` of the rows in the DOM; null while none are ours. */
+  #src: string | null = null;
+  /** Whether to open at the start of the list, and not where the scroller is. */
+  #returnsToStart = false;
 
   /** Replace the page source. Defaults to {@link HttpPageSource} on `src`. */
   get source(): PageSource | null {
@@ -135,18 +132,12 @@ export class TurboVirtualListElement extends HTMLElement {
   attributeChangedCallback(name: string): void {
     // Until then, connectedCallback is still to come and reads them all.
     if (!this.#connected) return;
-    this.#srcChanged ||= name === "src";
     if (name === "keys" || name === "version") this.#refreshStarting();
     else this.#queueUpdate();
   }
 
-  /** The element that scrolls. */
-  get #scroller(): HTMLElement {
-    return this;
-  }
-
   get #opensAtEnd(): boolean {
-    return this.getAttribute("anchor") === "end";
+    return this.getAttribute("anchor") === "end" && this.#scroller.target === this;
   }
 
   // ---- Lifecycle -----------------------------------------------------------
@@ -167,9 +158,8 @@ export class TurboVirtualListElement extends HTMLElement {
     queueMicrotask(() => {
       // A morph can replace the list itself, for one with another tag.
       const replaced = this.#running && this.#list.parentElement !== this;
-      const restart = this.#srcChanged || !this.#running || replaced;
+      const restart = !this.#running || replaced || this.getAttribute("src") !== this.#src;
       this.#updateQueued = false;
-      this.#srcChanged = false;
       if (!this.#connected) return;
       if (restart) {
         this.#stop();
@@ -188,11 +178,16 @@ export class TurboVirtualListElement extends HTMLElement {
   }
 
   #start(): void {
+    if (this.#src !== null && this.getAttribute("src") !== this.#src) this.#dropOldList();
     const markup = this.#attempt(() => this.#readMarkup());
     if (!markup) return;
-    const { list, renderer, keys, version, pin, src } = markup;
+    const { list, scroller, renderer, keys, version, pin, src } = markup;
+    // Before anything else reads the rows: a snapshot of the page has our traces.
+    const isSeenBefore = renderer.clear();
 
+    this.#src = this.getAttribute("src");
     this.#list = list;
+    this.#scroller = scroller;
     this.#renderer = renderer;
     this.#keys = keys;
     this.#pins = new PinnedRows(list, pin);
@@ -210,7 +205,7 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#running = new AbortController();
     const { signal } = this.#running;
     this.#position = new ReaderPosition({
-      scroller: this.#scroller,
+      scroller,
       list,
       opensAtEnd: () => this.#opensAtEnd,
       indexOf: (key) => this.#keys.indexOf(key),
@@ -234,15 +229,20 @@ export class TurboVirtualListElement extends HTMLElement {
     });
     signal.addEventListener("abort", disconnectTurbo);
 
-    const restored = renderer.clear();
     this.#pages.add([...list.children].map((row) => ({ key: row.id, html: row.outerHTML })));
     // A snapshot can be older than the server's rows.
-    if (restored) this.#pages.markStale();
+    if (isSeenBefore) this.#pages.markStale();
 
     list.style.boxSizing = "border-box";
     this.#turnOffScrollAnchoring();
+    if (this.getAttribute("anchor") === "end" && !this.#opensAtEnd) {
+      console.error(
+        'turbo-virtual-list: anchor="end" does not work with an outer scroller yet; using "start"',
+        this,
+      );
+    }
     this.#layoutChanged(signal);
-    observeLayout(this, this.#scroller, list, () => this.#layoutChanged(signal), signal);
+    observeLayout(this, scroller, list, () => this.#layoutChanged(signal), signal);
     this.#pins.observe(
       () => this.#render(),
       () => this.#position.isHidden,
@@ -259,9 +259,21 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#pages.reset();
   }
 
-  /** The browser would correct the offset for changes the element corrects it for. */
+  /** Takes the rows of another `src` out, and puts in those that a morph brought for this one. */
+  #dropOldList(): void {
+    // A reader who has not come to the list yet, or has just begun it, is not moved.
+    this.#returnsToStart ||= !this.#position.isAtEdge;
+    this.#renderer.clear();
+    this.#list.replaceChildren(...this.#refresh.rows.map(parseRow));
+    this.#src = null;
+  }
+
+  /**
+   * The browser would correct the offset for changes the element corrects it for. In an
+   * outer scroller this keeps it from doing so by our rows, though not by what is around.
+   */
   #turnOffScrollAnchoring(): void {
-    this.#scroller.style.overflowAnchor = "none";
+    this.style.overflowAnchor = "none";
   }
 
   /** Checks everything the element needs before it touches the DOM. */
@@ -278,7 +290,8 @@ export class TurboVirtualListElement extends HTMLElement {
     if ([...list.children].some((row) => row.id === "" && !renderer.isPlaceholder(row))) {
       throw new TypeError("Every row needs an id");
     }
-    return { ...attributes, list, renderer, src: new HttpPageSource(src) };
+    const scroller = Scroller.of(this);
+    return { ...attributes, list, scroller, renderer, src: new HttpPageSource(src) };
   }
 
   /** The attributes that can change without starting over. */
@@ -318,13 +331,18 @@ export class TurboVirtualListElement extends HTMLElement {
       shown.disconnect();
       this.#layoutChanged(signal);
     });
-    shown.observe(this.#scroller);
+    this.#scroller.observeSize(shown);
     signal.addEventListener("abort", () => shown.disconnect());
   }
 
   #open(signal: AbortSignal): void {
     const heights = (this.#heights = new RowHeights());
-    const virtualizer: ListVirtualizer = new Virtualizer(this.#options());
+    const virtualizer: ListVirtualizer = new Virtualizer({
+      ...this.#options(),
+      ...this.#opening(),
+    });
+    if (this.#returnsToStart) this.#renderer.reserve(virtualizer.getTotalSize());
+    this.#returnsToStart = false;
     virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item) =>
       heights.movesReader(item, virtualizer);
     this.#position.attach(virtualizer);
@@ -338,7 +356,14 @@ export class TurboVirtualListElement extends HTMLElement {
 
   // ---- Window --------------------------------------------------------------
 
-  #options(): VirtualizerOptions<HTMLElement, HTMLElement, string> {
+  /** Where to open, when that is not where the scroller is. */
+  #opening(): Pick<ListOptions, "initialOffset"> {
+    // So that the first render already mounts the last rows.
+    if (this.#opensAtEnd) return { initialOffset: (list) => this.#position.endOffset(list) };
+    return this.#returnsToStart ? { initialOffset: this.#position.scrollMargin } : {};
+  }
+
+  #options(): ListOptions {
     const { keys } = this.#keys;
     const estimate = this.#number("estimate", 88);
     return {
@@ -348,17 +373,12 @@ export class TurboVirtualListElement extends HTMLElement {
       estimateSize: () => estimate,
       overscan: OVERSCAN,
       scrollMargin: this.#position.scrollMargin,
-      getScrollElement: () => this.#scroller,
       rangeExtractor: this.#rangeExtractor(),
+      ...this.#scroller.options,
       ...this.#position.scrolling,
-      observeElementRect,
       measureElement: (row, _entry, virtualizer) => this.#heights.measure(row, virtualizer),
       onChange: () => this.#render(),
-      ...(this.#opensAtEnd && {
-        anchorTo: "end",
-        // So that the first render already mounts the last rows.
-        initialOffset: (virtualizer) => this.#position.endOffset(virtualizer),
-      }),
+      ...(this.#opensAtEnd && { anchorTo: "end" }),
     };
   }
 

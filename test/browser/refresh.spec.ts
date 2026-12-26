@@ -8,6 +8,7 @@ import {
   mountedKeys,
   openList,
   place,
+  refreshRows,
   toEnd,
   wheelAway,
 } from "./helpers.ts";
@@ -52,21 +53,6 @@ async function setUp(page: Page, options: ListOptions): Promise<Fixture> {
 }
 
 const input = ({ row }: Fixture) => row("row-265").locator("input");
-
-/**
- * Refreshes, and waits until the rows that were fetched again are rendered.
- *
- * @param visible - A row in view, which changes on the server to show that.
- */
-async function refreshRows(
-  page: Page,
-  { admin, refresh, row }: Fixture,
-  { how, visible = "row-267" }: { how?: "frame" | "page"; visible?: string } = {},
-): Promise<void> {
-  const { html } = await admin("bump", { id: visible });
-  await refresh(1, how);
-  await expect(row(visible).locator(".t")).toHaveText(/cards row-\d+ rev \d+/.exec(html!)![0]);
-}
 
 const timesMorphed = (page: Page, id: string) =>
   page.evaluate((id) => window.morphed.filter((morphed) => morphed === id).length, id);
