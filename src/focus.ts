@@ -46,7 +46,10 @@ export class PinnedRows {
   selector: string;
   readonly #list: HTMLElement;
   #keys: ReadonlySet<string> = new Set();
-  /** The row that lost focus because the list was hidden, not because the reader left. */
+  /**
+   * The row that lost focus because the list was hidden, not because the reader left.
+   * It stays pinned, and so is not updated, until focus next enters the list.
+   */
   #blurred: string | null = null;
 
   constructor(list: HTMLElement, selector: string) {

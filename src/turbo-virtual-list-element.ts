@@ -1,7 +1,5 @@
 import {
   defaultRangeExtractor,
-  elementScroll,
-  observeElementOffset,
   observeElementRect,
   Virtualizer,
   type Range,
@@ -12,16 +10,15 @@ import { HttpPageSource } from "./http-page-source.ts";
 import { KeyList } from "./key-list.ts";
 import { observeLayout } from "./observe-layout.ts";
 import type { PageSource } from "./page-loader.ts";
-import { type Place, PlaceKeeper, readPlace } from "./place.ts";
+import type { Place } from "./place.ts";
+import { ReaderPosition } from "./reader-position.ts";
 import { Renderer } from "./renderer.ts";
-import { Reveal, type RevealOptions } from "./reveal.ts";
+import type { RevealOptions } from "./reveal.ts";
 import { RowHeights } from "./row-height.ts";
 import { RowPages } from "./row-pages.ts";
 
 const OVERSCAN = 5;
 const DEFAULT_PIN = ":focus-within, [data-turbo-virtual-pin]";
-/** What the reader does to scroll, or to act on what is in view. */
-const TAKEOVERS = ["wheel", "touchstart", "pointerdown", "keydown"];
 
 type ListVirtualizer = Virtualizer<HTMLElement, HTMLElement, string>;
 
@@ -36,10 +33,10 @@ export class TurboVirtualListElement extends HTMLElement {
   #httpSource: PageSource | null = null;
 
   // Set by #start and valid until #stop.
-  #list!: HTMLElement;
   #renderer!: Renderer;
   #pages!: RowPages;
   #pins!: PinnedRows;
+  #position!: ReaderPosition;
   #keys = new KeyList();
   /** Aborted by #stop; null while the element leaves its markup alone. */
   #running: AbortController | null = null;
@@ -47,15 +44,6 @@ export class TurboVirtualListElement extends HTMLElement {
   /** Null until the scroller has a height. */
   #virtualizer: ListVirtualizer | null = null;
 
-  #place = new PlaceKeeper();
-  /** Under way until settled; until then its row is the pending place. */
-  #reveal: Reveal | null = null;
-  /** Where the scroller was when we last scrolled, rendered or noticed a scroll. */
-  #settledAt = 0;
-  /** Whether virtual-core has scrolled while hidden, which a scroller ignores. */
-  #scrollOwed = false;
-  /** Tells virtual-core where the scroller is, ahead of the scroll event. */
-  #reportOffset!: () => void;
   #rendering = false;
   #renderAgain = false;
 
@@ -77,28 +65,24 @@ export class TurboVirtualListElement extends HTMLElement {
 
   /** The reader's place as last recorded. */
   get place(): Place | null {
-    return this.#place.last;
+    // An element that never started has none.
+    return this.#position?.last ?? null;
   }
 
   /**
    * Scrolls to a row and waits until its content is mounted.
    *
+   * @param options - `focus` does nothing on a row that is not focusable.
    * @returns The row, or null when it is not in the list, could not be loaded, or
-   * something else came first: the reader, another call, a new `src`.
+   * something else came first: the reader, another call, a new `src`. By then the
+   * list may already have scrolled.
    */
   reveal(key: string, options: RevealOptions = {}): Promise<HTMLElement | null> {
     if (!this.#running || !this.#keys.has(key)) return Promise.resolve(null);
-    // Or scrolling from before this call would read as the reader taking over.
-    if (this.#virtualizer && !this.#isHidden() && this.#noticeScroll(this.#virtualizer)) {
-      this.#reportOffset();
-    }
-    this.#release();
-    const reveal = new Reveal(key, options);
-    this.#reveal = reveal;
-    this.#place.pending = { key, offset: 0 };
+    const revealed = this.#position.reveal(key, options);
     this.#render();
-    if (this.#isHidden()) this.#renderWhenShown(this.#running.signal);
-    return reveal.promise;
+    if (this.#position.isHidden) this.#renderWhenShown(this.#running.signal);
+    return revealed;
   }
 
   connectedCallback(): void {
@@ -140,11 +124,6 @@ export class TurboVirtualListElement extends HTMLElement {
     return this;
   }
 
-  #isHidden(): boolean {
-    // Shown again, virtual-core has no window either until it hears of it.
-    return this.#scroller.clientHeight === 0 || this.#virtualizer?.scrollRect?.height === 0;
-  }
-
   get #opensAtEnd(): boolean {
     return this.getAttribute("anchor") === "end";
   }
@@ -156,11 +135,9 @@ export class TurboVirtualListElement extends HTMLElement {
     if (!markup) return;
     const { list, renderer, keys, pin, src } = markup;
 
-    this.#list = list;
     this.#renderer = renderer;
     this.#keys = keys;
     this.#pins = new PinnedRows(list, pin);
-    this.#place = new PlaceKeeper();
     this.#httpSource = src;
     this.#pages = new RowPages({
       source: { load: (...request) => this.source!.load(...request) },
@@ -170,6 +147,16 @@ export class TurboVirtualListElement extends HTMLElement {
     });
     this.#running = new AbortController();
     const { signal } = this.#running;
+    this.#position = new ReaderPosition({
+      scroller: this.#scroller,
+      list,
+      opensAtEnd: () => this.#opensAtEnd,
+      indexOf: (key) => this.#keys.indexOf(key),
+      isPlaceholder: (row) => renderer.isPlaceholder(row),
+      isLoading: () => this.#pages.loading,
+      isUnavailable: (key) => this.#pages.unavailable(key),
+      signal,
+    });
 
     const restored = renderer.clear();
     this.#pages.add([...list.children].map((row) => ({ key: row.id, html: row.outerHTML })));
@@ -182,19 +169,16 @@ export class TurboVirtualListElement extends HTMLElement {
     observeLayout(this, this.#scroller, list, () => this.#layoutChanged(signal), signal);
     this.#pins.observe(
       () => this.#render(),
-      () => this.#isHidden(),
+      () => this.#position.isHidden,
       signal,
     );
-    for (const type of TAKEOVERS) {
-      this.#scroller.addEventListener(type, () => this.#release(), { passive: true, signal });
-    }
   }
 
   #stop(): void {
     if (!this.#running) return;
     this.#running.abort();
     this.#running = null;
-    this.#release();
+    this.#position.release();
     this.#virtualizer = null;
     this.#pages.reset();
   }
@@ -243,7 +227,7 @@ export class TurboVirtualListElement extends HTMLElement {
   #layoutChanged(signal: AbortSignal): void {
     if (this.#virtualizer) this.#render();
     // Without a height there is no window to work out, nor an offset to open at.
-    else if (!this.#isHidden()) this.#open(signal);
+    else if (!this.#position.isHidden) this.#open(signal);
   }
 
   /** For a list hidden so briefly that no observer of its size takes note. */
@@ -262,17 +246,7 @@ export class TurboVirtualListElement extends HTMLElement {
     const virtualizer: ListVirtualizer = new Virtualizer(this.#options());
     virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item) =>
       heights.movesReader(item, virtualizer);
-    // Before virtual-core's own listener, which renders: by then it has to be
-    // known whether the reader has left the end.
-    this.#scroller.addEventListener(
-      "scroll",
-      () => {
-        if (this.#isHidden()) return;
-        this.#noticeScroll(virtualizer);
-        this.#place.last = readPlace(this.#list, this.#scrollerTop());
-      },
-      { passive: true, signal },
-    );
+    this.#position.attach(virtualizer);
     signal.addEventListener("abort", virtualizer._didMount());
     // Attaches to the scroller. Rendering waits until it has: with no window
     // yet, a render would throw away the rows the server sent.
@@ -292,35 +266,17 @@ export class TurboVirtualListElement extends HTMLElement {
       getItemKey: (index) => keys[index]!,
       estimateSize: () => estimate,
       overscan: OVERSCAN,
-      scrollMargin: this.#scrollMargin(),
+      scrollMargin: this.#position.scrollMargin,
       getScrollElement: () => this.#scroller,
       rangeExtractor: this.#rangeExtractor(),
-      scrollToFn: (offset, options, virtualizer) => {
-        if (this.#isHidden()) {
-          this.#scrollOwed = true;
-          return;
-        }
-        // Not the scroller's `scroll-behavior`: positions on the way would read as
-        // the reader's.
-        elementScroll(offset, { ...options, behavior: "instant" }, virtualizer);
-        this.#settledAt = this.#scroller.scrollTop;
-      },
+      ...this.#position.scrolling,
       observeElementRect,
-      observeElementOffset: (virtualizer, report) => {
-        // Or its next correction, worked out from the old offset, would undo the scroll.
-        this.#reportOffset = () => report(this.#scroller.scrollTop, true);
-        return observeElementOffset(virtualizer, (offset, isScrolling) => {
-          // It also reads the offset some time after a scroll. A hidden scroller
-          // answers 0 then, and is back in place when shown without an event.
-          report(this.#isHidden() ? (virtualizer.scrollOffset ?? offset) : offset, isScrolling);
-        });
-      },
       measureElement: (row, _entry, virtualizer) => this.#heights.measure(row, virtualizer),
       onChange: () => this.#render(),
       ...(this.#opensAtEnd && {
         anchorTo: "end",
         // So that the first render already mounts the last rows.
-        initialOffset: (virtualizer) => this.#endOffset(virtualizer),
+        initialOffset: (virtualizer) => this.#position.endOffset(virtualizer),
       }),
     };
   }
@@ -337,38 +293,10 @@ export class TurboVirtualListElement extends HTMLElement {
       [...new Set([...defaultRangeExtractor(range), ...pinned])].toSorted((a, b) => a - b);
   }
 
-  /** The top edge of the scroller's visible area, in client coordinates. */
-  #scrollerTop(): number {
-    return this.#scroller.getBoundingClientRect().top + this.#scroller.clientTop;
-  }
-
-  /** The list's offset inside the scroller's content. */
-  #scrollMargin(): number {
-    const top = this.#list.getBoundingClientRect().top;
-    return top - this.#scrollerTop() + this.#scroller.scrollTop;
-  }
-
-  /**
-   * The scroll offset at which the last row meets the bottom of the viewport.
-   * virtual-core's own end is the scroller's, and reads as left once rows are added.
-   */
-  #endOffset(virtualizer: ListVirtualizer): number {
-    const end = this.#scrollMargin() + virtualizer.getTotalSize();
-    return Math.max(0, end - this.#scroller.clientHeight);
-  }
-
-  /** Whether the list's first row, or its last with `anchor="end"`, is at its edge. */
-  #isAtEdge(virtualizer: ListVirtualizer): boolean {
-    const { scrollTop } = this.#scroller;
-    if (!this.#opensAtEnd) return scrollTop <= virtualizer.options.scrollMargin + 1;
-    return Math.abs(scrollTop - this.#endOffset(virtualizer)) <= 1;
-  }
-
   /** Takes over a new order or membership of rows. */
   #applyKeys(keys: KeyList): void {
     this.#keys = keys;
-    const { pending } = this.#place;
-    if (pending && !keys.has(pending.key)) this.#release();
+    this.#position.keysChanged();
     this.#pages.replaceKeys(keys);
     this.#virtualizer?.setOptions(this.#options());
     this.#render();
@@ -378,7 +306,7 @@ export class TurboVirtualListElement extends HTMLElement {
   #render(): void {
     const virtualizer = this.#virtualizer;
     // Hidden, there is no window to work out, so the rows stay as they are.
-    if (!virtualizer || this.#isHidden()) return;
+    if (!virtualizer || this.#position.isHidden) return;
     // Measuring and scrolling report changes while a render is under way.
     this.#renderAgain = true;
     if (this.#rendering) return;
@@ -389,7 +317,7 @@ export class TurboVirtualListElement extends HTMLElement {
         const rows = this.#renderWindow(virtualizer);
         if (this.#renderAgain) continue;
         this.#pages.want(virtualizer.getVirtualItems().map((item) => item.index));
-        this.#keepPlace(virtualizer, rows);
+        this.#position.afterRender(virtualizer, rows);
       }
     } finally {
       this.#rendering = false;
@@ -397,17 +325,12 @@ export class TurboVirtualListElement extends HTMLElement {
   }
 
   #renderWindow(virtualizer: ListVirtualizer): Map<string, HTMLElement> {
-    // The event for it may be still to come.
-    if (this.#noticeScroll(virtualizer)) this.#reportOffset();
-    if (this.#scrollOwed) {
-      this.#scrollOwed = false;
-      virtualizer.scrollToOffset(virtualizer.scrollOffset ?? 0);
-    }
+    this.#position.beforeRender(virtualizer);
     // Before a row can be evicted.
     if (this.#pins.update()) {
       virtualizer.setOptions({ ...virtualizer.options, rangeExtractor: this.#rangeExtractor() });
     }
-    const scrollMargin = this.#scrollMargin();
+    const scrollMargin = this.#position.scrollMargin;
     // Not for noise in the fractions, as each change rebuilds the layout.
     if (Math.abs(scrollMargin - virtualizer.options.scrollMargin) > 0.5) {
       virtualizer.setOptions({ ...virtualizer.options, scrollMargin });
@@ -432,79 +355,5 @@ export class TurboVirtualListElement extends HTMLElement {
     }
     virtualizer._willUpdate();
     return rows;
-  }
-
-  // ---- Place ---------------------------------------------------------------
-
-  /** Notes, and answers, whether someone else has scrolled since this was last noted. */
-  #noticeScroll(virtualizer: ListVirtualizer): boolean {
-    // An event for our own scrolling can come after the next resize: the end has
-    // then moved, but the reader has not.
-    const moved = Math.abs(this.#scroller.scrollTop - this.#settledAt) > 1;
-    if (moved) {
-      this.#release();
-      this.#settledAt = this.#scroller.scrollTop;
-    }
-    this.#place.lastAtEdge = this.#isAtEdge(virtualizer) || (this.#place.lastAtEdge && !moved);
-    return moved;
-  }
-
-  /** Scrolls to where the reader should be after a render, and records the place. */
-  #keepPlace(virtualizer: ListVirtualizer, rows: Map<string, HTMLElement>): void {
-    const place = this.#place;
-    if (place.pending) {
-      this.#seek(virtualizer, rows, place.pending);
-    } else if (this.#opensAtEnd && place.lastAtEdge && !this.#isAtEdge(virtualizer)) {
-      virtualizer.scrollToOffset(this.#endOffset(virtualizer));
-    }
-    this.#settledAt = this.#scroller.scrollTop;
-    place.last = readPlace(this.#list, this.#scrollerTop());
-    place.lastAtEdge = this.#isAtEdge(virtualizer);
-    this.#settleReveal(rows);
-  }
-
-  /** Scrolls towards the pending place, or the last bit when its row is mounted. */
-  #seek(virtualizer: ListVirtualizer, rows: Map<string, HTMLElement>, pending: Place): void {
-    const row = rows.get(pending.key);
-    if (!row || this.#renderer.isPlaceholder(row)) {
-      const align = this.#reveal?.align ?? "start";
-      virtualizer.scrollToIndex(this.#keys.indexOf(pending.key), { align });
-      return;
-    }
-    const scroller = this.#scroller;
-    if (this.#reveal) pending.offset = this.#reveal.offset(row, scroller.clientHeight);
-    const { loading } = this.#pages;
-    const delta = this.#place.correction(
-      rows,
-      (candidate) => this.#renderer.isPlaceholder(candidate),
-      this.#scrollerTop(),
-      loading,
-    );
-    if (delta === 0) return;
-    const before = scroller.scrollTop;
-    virtualizer.scrollBy(delta);
-    // At the end of the scroller this is as close as it gets.
-    if (scroller.scrollTop === before && !loading) this.#place.pending = null;
-  }
-
-  #settleReveal(rows: Map<string, HTMLElement>): void {
-    const reveal = this.#reveal;
-    if (!reveal) return;
-    const row = rows.get(reveal.key);
-    if (row && !this.#renderer.isPlaceholder(row)) {
-      this.#reveal = null;
-      reveal.settle(row);
-    } else if (this.#pages.unavailable(reveal.key)) {
-      this.#release();
-    }
-  }
-
-  /** Stops scrolling to a place: the reader or something newer goes first. */
-  #release(): void {
-    const reveal = this.#reveal;
-    if (this.#place.pending) this.#virtualizer?.cancelScroll();
-    this.#place.release();
-    this.#reveal = null;
-    reveal?.settle(null);
   }
 }

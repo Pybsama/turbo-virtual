@@ -1,0 +1,240 @@
+import {
+  elementScroll,
+  observeElementOffset,
+  type Virtualizer,
+  type VirtualizerOptions,
+} from "@tanstack/virtual-core";
+import { type Place, PlaceKeeper, readPlace } from "./place.ts";
+import { Reveal, type RevealOptions } from "./reveal.ts";
+
+type ListVirtualizer = Virtualizer<HTMLElement, HTMLElement, string>;
+type ListOptions = VirtualizerOptions<HTMLElement, HTMLElement, string>;
+
+/** What the reader does to scroll, or to act on what is in view. */
+const TAKEOVERS = ["wheel", "touchstart", "pointerdown", "keydown"];
+
+/** What {@link ReaderPosition} needs to know of the list. */
+export interface ReaderPositionOptions {
+  scroller: HTMLElement;
+  list: HTMLElement;
+  /** Whether the list opens, and is held, at its end. */
+  opensAtEnd(): boolean;
+  /** The index of a row, or -1 when it is not in the list. */
+  indexOf(key: string): number;
+  isPlaceholder(row: Element): boolean;
+  /** Whether any rows are on their way. */
+  isLoading(): boolean;
+  /** Whether a row's content cannot be had. */
+  isUnavailable(key: string): boolean;
+  /** Ends all listening. */
+  signal: AbortSignal;
+}
+
+/**
+ * Where the reader is in the list, and the only one to scroll it: tells our own
+ * scrolling from the reader's, holds the end of the list, and reveals rows.
+ */
+export class ReaderPosition {
+  readonly #options: ReaderPositionOptions;
+  readonly #scroller: HTMLElement;
+  /** Null until {@link ReaderPosition.attach}. */
+  #virtualizer: ListVirtualizer | null = null;
+  readonly #place = new PlaceKeeper();
+  /** Under way until settled; until then its row is the pending place. */
+  #reveal: Reveal | null = null;
+  /** Where the scroller was when we last scrolled, rendered or noticed a scroll. */
+  #settledAt = 0;
+  /** Whether virtual-core has scrolled while hidden, which a scroller ignores. */
+  #scrollOwed = false;
+  /** Tells virtual-core where the scroller is, ahead of the scroll event. */
+  #reportOffset!: () => void;
+
+  constructor(options: ReaderPositionOptions) {
+    this.#options = options;
+    this.#scroller = options.scroller;
+    for (const type of TAKEOVERS) {
+      this.#scroller.addEventListener(type, () => this.release(), {
+        passive: true,
+        signal: options.signal,
+      });
+    }
+  }
+
+  /** The reader's place as last recorded. */
+  get last(): Place | null {
+    return this.#place.last;
+  }
+
+  /** Whether there is no window to work out, as the scroller has no height. */
+  get isHidden(): boolean {
+    // Shown again, virtual-core has no window either until it hears of it.
+    return this.#scroller.clientHeight === 0 || this.#virtualizer?.scrollRect?.height === 0;
+  }
+
+  /** The list's offset inside the scroller's content. */
+  get scrollMargin(): number {
+    const top = this.#options.list.getBoundingClientRect().top;
+    return top - this.#scrollerTop() + this.#scroller.scrollTop;
+  }
+
+  /** The options with which virtual-core reads and writes the scroll offset. */
+  get scrolling(): Pick<ListOptions, "scrollToFn" | "observeElementOffset"> {
+    return {
+      scrollToFn: (offset, options, virtualizer) => {
+        if (this.isHidden) {
+          this.#scrollOwed = true;
+          return;
+        }
+        // Not the scroller's `scroll-behavior`: positions on the way would read as
+        // the reader's.
+        elementScroll(offset, { ...options, behavior: "instant" }, virtualizer);
+        this.#settledAt = this.#scroller.scrollTop;
+      },
+      observeElementOffset: (virtualizer, report) => {
+        // Or its next correction, worked out from the old offset, would undo the scroll.
+        this.#reportOffset = () => report(this.#scroller.scrollTop, true);
+        return observeElementOffset(virtualizer, (offset, isScrolling) => {
+          // It also reads the offset some time after a scroll. A hidden scroller
+          // answers 0 then, and is back in place when shown without an event.
+          report(this.isHidden ? (virtualizer.scrollOffset ?? offset) : offset, isScrolling);
+        });
+      },
+    };
+  }
+
+  /**
+   * Starts following a virtualizer. Call before it attaches to the scroller: when its
+   * own listener renders, it has to be known whether the reader has left the end.
+   */
+  attach(virtualizer: ListVirtualizer): void {
+    this.#virtualizer = virtualizer;
+    this.#scroller.addEventListener(
+      "scroll",
+      () => {
+        if (this.isHidden) return;
+        this.#noticeScroll(virtualizer);
+        this.#place.last = readPlace(this.#options.list, this.#scrollerTop());
+      },
+      { passive: true, signal: this.#options.signal },
+    );
+  }
+
+  /**
+   * The scroll offset at which the last row meets the bottom of the viewport.
+   * virtual-core's own end is the scroller's, and reads as left once rows are added.
+   */
+  endOffset(virtualizer: ListVirtualizer): number {
+    const end = this.scrollMargin + virtualizer.getTotalSize();
+    return Math.max(0, end - this.#scroller.clientHeight);
+  }
+
+  /** Starts revealing a row. Every render from now on brings it closer. */
+  reveal(key: string, options: RevealOptions): Promise<HTMLElement | null> {
+    // Or scrolling from before this call would read as the reader taking over.
+    if (this.#virtualizer && !this.isHidden) this.#catchUp(this.#virtualizer);
+    this.release();
+    this.#reveal = new Reveal(key, options);
+    this.#place.pending = { key, offset: 0 };
+    return this.#reveal.promise;
+  }
+
+  /** Stops scrolling to a place: the reader or something newer goes first. */
+  release(): void {
+    const reveal = this.#reveal;
+    if (this.#place.pending) this.#virtualizer?.cancelScroll();
+    this.#place.release();
+    this.#reveal = null;
+    reveal?.settle(null);
+  }
+
+  /** Call when rows have joined or left the list. */
+  keysChanged(): void {
+    const { pending } = this.#place;
+    if (pending && this.#options.indexOf(pending.key) === -1) this.release();
+  }
+
+  /** Call at the start of a render, before the window is read. */
+  beforeRender(virtualizer: ListVirtualizer): void {
+    this.#catchUp(virtualizer);
+    if (this.#scrollOwed) {
+      this.#scrollOwed = false;
+      virtualizer.scrollToOffset(virtualizer.scrollOffset ?? 0);
+    }
+  }
+
+  /** Scrolls to where the reader should be after a render, and records the place. */
+  afterRender(virtualizer: ListVirtualizer, rows: Map<string, HTMLElement>): void {
+    const place = this.#place;
+    if (place.pending) {
+      this.#seek(virtualizer, rows, place.pending);
+    } else if (this.#options.opensAtEnd() && place.lastAtEdge && !this.#isAtEdge(virtualizer)) {
+      virtualizer.scrollToOffset(this.endOffset(virtualizer));
+    }
+    this.#settledAt = this.#scroller.scrollTop;
+    place.last = readPlace(this.#options.list, this.#scrollerTop());
+    place.lastAtEdge = this.#isAtEdge(virtualizer);
+    this.#settleReveal(rows);
+  }
+
+  /** The top edge of the scroller's visible area, in client coordinates. */
+  #scrollerTop(): number {
+    return this.#scroller.getBoundingClientRect().top + this.#scroller.clientTop;
+  }
+
+  /** Whether the list's first row, or its last when held at its end, is at its edge. */
+  #isAtEdge(virtualizer: ListVirtualizer): boolean {
+    const { scrollTop } = this.#scroller;
+    if (!this.#options.opensAtEnd()) return scrollTop <= virtualizer.options.scrollMargin + 1;
+    return Math.abs(scrollTop - this.endOffset(virtualizer)) <= 1;
+  }
+
+  /** Takes in scrolling whose event may be still to come. */
+  #catchUp(virtualizer: ListVirtualizer): void {
+    if (this.#noticeScroll(virtualizer)) this.#reportOffset();
+  }
+
+  /** Notes, and answers, whether someone else has scrolled since this was last noted. */
+  #noticeScroll(virtualizer: ListVirtualizer): boolean {
+    // An event for our own scrolling can come after the next resize: the end has
+    // then moved, but the reader has not.
+    const moved = Math.abs(this.#scroller.scrollTop - this.#settledAt) > 1;
+    if (moved) {
+      this.release();
+      this.#settledAt = this.#scroller.scrollTop;
+    }
+    this.#place.lastAtEdge = this.#isAtEdge(virtualizer) || (this.#place.lastAtEdge && !moved);
+    return moved;
+  }
+
+  /** Scrolls towards the pending place, or the last bit when its row is mounted. */
+  #seek(virtualizer: ListVirtualizer, rows: Map<string, HTMLElement>, pending: Place): void {
+    const { indexOf, isPlaceholder, isLoading } = this.#options;
+    const row = rows.get(pending.key);
+    if (!row || isPlaceholder(row)) {
+      const align = this.#reveal?.align ?? "start";
+      virtualizer.scrollToIndex(indexOf(pending.key), { align });
+      return;
+    }
+    const scroller = this.#scroller;
+    if (this.#reveal) pending.offset = this.#reveal.offset(row, scroller.clientHeight);
+    const loading = isLoading();
+    const delta = this.#place.correction(rows, isPlaceholder, this.#scrollerTop(), loading);
+    if (delta === 0) return;
+    const before = scroller.scrollTop;
+    virtualizer.scrollBy(delta);
+    // At the end of the scroller this is as close as it gets.
+    if (scroller.scrollTop === before && !loading) this.#place.pending = null;
+  }
+
+  #settleReveal(rows: Map<string, HTMLElement>): void {
+    const reveal = this.#reveal;
+    if (!reveal) return;
+    const row = rows.get(reveal.key);
+    if (row && !this.#options.isPlaceholder(row)) {
+      this.#reveal = null;
+      reveal.settle(row);
+    } else if (this.#options.isUnavailable(reveal.key)) {
+      this.release();
+    }
+  }
+}
