@@ -402,13 +402,18 @@ test("an inline element that is its own scroller warns once", async ({ page }) =
 });
 
 test("changed keys reorder the mounted rows", async ({ page }) => {
-  const { list, row } = await openList(page);
+  const { admin, list, row } = await openList(page);
   await expect(row("row-2")).toHaveAttribute("data-index", "1");
   await row("row-2").evaluate((element) => element.setAttribute("data-tagged", ""));
-  await list.evaluate((host) => {
-    const keys = JSON.parse(host.getAttribute("keys")!) as string[];
-    host.setAttribute("keys", JSON.stringify([keys[1], keys[0], ...keys.slice(2)]));
-  });
+  // On the server too, or the list would find itself stale and be put back.
+  const { keys, version } = await admin("move", { from: 1, to: 0 });
+  await list.evaluate(
+    (host, [keys, version]) => {
+      host.setAttribute("keys", keys);
+      host.setAttribute("version", version);
+    },
+    [JSON.stringify(keys), version] as const,
+  );
   await expect
     .poll(async () => (await mountedKeys(page)).slice(0, 3))
     .toEqual(["row-2", "row-1", "row-3"]);
