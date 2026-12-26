@@ -22,6 +22,10 @@ const DEFAULT_PIN = ":focus-within, [data-turbo-virtual-pin]";
 /**
  * `<turbo-virtual-list>`: windows the rows of a server-rendered list. Only rows
  * near the viewport are in the DOM; the rest are fetched in pages from `src`.
+ *
+ * With the boolean attribute `announce-position`, off by default, rows get
+ * `aria-setsize` and `aria-posinset`, and placeholders `aria-hidden="true"`. A change
+ * of it takes effect at the next render. Not yet checked with a screen reader.
  */
 export class TurboVirtualListElement extends HTMLElement {
   static observedAttributes: string[] = ["keys", "version", "src", "pin"];
@@ -287,6 +291,7 @@ export class TurboVirtualListElement extends HTMLElement {
     const renderer = new Renderer(
       list,
       this.querySelector<HTMLTemplateElement>(":scope > template[data-turbo-virtual-placeholder]"),
+      () => (this.hasAttribute("announce-position") ? this.#keys.keys.length : null),
     );
     if ([...list.children].some((row) => row.id === "" && !renderer.isPlaceholder(row))) {
       throw new TypeError("Every row needs an id");

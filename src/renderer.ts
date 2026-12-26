@@ -20,6 +20,9 @@ export interface RenderResult {
 // An attribute, not a record: it has to survive in a snapshot of the page.
 const PLACEHOLDER = "data-turbo-virtual-placeholder";
 
+// Marks the ARIA attributes as ours, so that the server's own are left alone.
+const ANNOUNCED = "data-turbo-virtual-announced";
+
 const placeholderKeys = new WeakMap<Element, string>();
 
 /** The key of a mounted row or placeholder. */
@@ -35,12 +38,20 @@ export class Renderer {
   readonly #html = new WeakMap<Element, string>();
   /** Remembered, as a render can leave no row to read it from. */
   #rowTag: string;
+  readonly #announcedSize: () => number | null;
 
   /**
    * @param list - Its element children are the rows.
    * @param placeholder - Its first element stands in for rows without HTML.
+   * @param announcedSize - Answers the number of all rows when their positions are to
+   * be written as ARIA attributes, else null.
    */
-  constructor(list: HTMLElement, placeholder: HTMLTemplateElement | null) {
+  constructor(
+    list: HTMLElement,
+    placeholder: HTMLTemplateElement | null,
+    announcedSize: () => number | null = () => null,
+  ) {
+    this.#announcedSize = announcedSize;
     this.#list = list;
     this.#placeholder = placeholder?.content.firstElementChild ?? null;
     this.#rowTag =
@@ -65,6 +76,7 @@ export class Renderer {
     const { style } = this.#list;
     // First, so that the scroll position is not clamped while rows change.
     this.reserve(total);
+    const size = this.#announcedSize();
 
     const { mounted, removed } = this.#removeUnwanted(new Set(items.map((item) => item.key)));
     const rows = new Map<string, HTMLElement>();
@@ -91,6 +103,9 @@ export class Renderer {
       else this.#place(row, cursor);
 
       row.setAttribute("data-index", String(item.index));
+      // Every time, as a row that stays mounted can move and a morph drops the attributes.
+      if (size === null) this.#unannounce(row);
+      else this.#announce(row, item.index, size);
       setMarginTop(row, item.start - previousEnd);
       if (this.isPlaceholder(row)) row.style.height = `${item.size}px`;
       previousEnd = item.end;
@@ -114,7 +129,8 @@ export class Renderer {
 
   /**
    * Removes everything a renderer wrote: placeholders, padding, `min-height`,
-   * margins and `data-index`. Works on markup restored from a snapshot too.
+   * margins, `data-index` and position attributes. Works on markup restored from a
+   * snapshot too.
    *
    * @returns Whether any row carried such traces.
    */
@@ -126,6 +142,7 @@ export class Renderer {
         found = true;
       } else if (row.hasAttribute("data-index")) {
         row.removeAttribute("data-index");
+        this.#unannounce(row);
         setMarginTop(row, 0);
         found = true;
       }
@@ -134,6 +151,23 @@ export class Renderer {
       this.#list.style.removeProperty(property);
     }
     return found;
+  }
+
+  #announce(row: Element, index: number, size: number): void {
+    row.setAttribute(ANNOUNCED, "");
+    if (this.isPlaceholder(row)) {
+      row.setAttribute("aria-hidden", "true");
+    } else {
+      row.setAttribute("aria-setsize", String(size));
+      row.setAttribute("aria-posinset", String(index + 1));
+    }
+  }
+
+  #unannounce(row: Element): void {
+    if (!row.hasAttribute(ANNOUNCED)) return;
+    row.removeAttribute(ANNOUNCED);
+    const ours = this.isPlaceholder(row) ? ["aria-hidden"] : ["aria-setsize", "aria-posinset"];
+    for (const name of ours) row.removeAttribute(name);
   }
 
   #rows(): HTMLElement[] {

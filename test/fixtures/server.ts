@@ -122,6 +122,7 @@ interface PageOptions extends Shape {
   scroller: string;
   twin: boolean;
   footer: number;
+  announce: boolean;
 }
 
 function pageOptions(params: URLSearchParams): PageOptions {
@@ -132,6 +133,7 @@ function pageOptions(params: URLSearchParams): PageOptions {
     scroller: params.get("scroller") ?? "self",
     twin: params.get("twin") === "1",
     footer: Number(params.get("footer")) || 0,
+    announce: params.get("announce") === "1",
     ...shapeOf(params),
   };
 }
@@ -169,7 +171,9 @@ function hostHtml(options: PageOptions, n: 1 | 2): string {
     window: ` scroller="window"`,
   }[scroller];
 
-  return `<turbo-virtual-list id="list${suffix}" keys="${escapeHtml(JSON.stringify(keys))}" version="${version}" src="${escapeHtml(`/rows?${query}`)}" page-size="${options.pageSize}" estimate="${estimate}" anchor="${anchor}"${scrollerAttribute ?? ""}>
+  const announce = options.announce ? " announce-position" : "";
+
+  return `<turbo-virtual-list id="list${suffix}" keys="${escapeHtml(JSON.stringify(keys))}" version="${version}" src="${escapeHtml(`/rows?${query}`)}" page-size="${options.pageSize}" estimate="${estimate}" anchor="${anchor}"${scrollerAttribute ?? ""}${announce}>
 <p class="summary">${keys.length} items · ${version}</p>
 <${listTag} id="rows${suffix}" role="list" data-turbo-virtual-list>${rowsHtml(list, offset, options)}</${listTag}>
 ${options.tags ? "" : `<template data-turbo-virtual-placeholder><li class="placeholder"></li></template>`}
@@ -187,6 +191,7 @@ function frameHtml(options: PageOptions, n: 1 | 2, content: string): string {
   });
   if (options.twin) query.set("twin", "1");
   if (options.footer) query.set("footer", String(options.footer));
+  if (options.announce) query.set("announce", "1");
   addShape(query, options);
   const refresh = options.mode === "frame" ? ` refresh="morph"` : "";
   // Absolute, as Turbo rewrites `src` after a load: a relative one would look changed to a page

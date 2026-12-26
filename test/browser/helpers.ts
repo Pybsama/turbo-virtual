@@ -25,6 +25,8 @@ export interface ListOptions {
   base?: boolean;
   /** Tags of the list and its rows, without a placeholder template. Default `ul`, `li` and a template. */
   tags?: [list: string, row: string];
+  /** Sets `announce-position` on the lists. */
+  announce?: boolean;
 }
 
 export interface AdminReply {
@@ -64,6 +66,7 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
     pageSize,
     base,
     tags,
+    announce,
   } = options;
   const session = randomUUID();
 
@@ -82,6 +85,7 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
   if (pageSize) query.set("pagesize", String(pageSize));
   if (tags) query.set("tags", tags.join(","));
   if (base) query.set("base", "1");
+  if (announce) query.set("announce", "1");
   await page.goto(`${base ? "/nested/list" : "/"}?${query}`);
   await page.waitForFunction(
     () =>
