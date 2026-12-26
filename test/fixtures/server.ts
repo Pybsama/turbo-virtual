@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { transform } from "esbuild";
 
 const PORT = 4600;
 const PAGE_SIZE = 32;
@@ -230,7 +231,10 @@ ${body}
 </html>`;
 }
 
-const HEAD = `<meta name="turbo-refresh-method" content="morph">
+const MODULE = `<script type="module" src="/turbo-virtual.js"></script>`;
+const CLASSIC = `<script src="/turbo-virtual-classic.js"></script>`;
+
+const headHtml = (script = MODULE): string => `<meta name="turbo-refresh-method" content="morph">
 <meta name="turbo-refresh-scroll" content="preserve">
 <style>
   body { font: 14px system-ui; margin: 1rem; }
@@ -243,7 +247,7 @@ const HEAD = `<meta name="turbo-refresh-method" content="morph">
   .footer { background: #fee; }
 </style>
 <script type="module" src="/turbo.js"></script>
-<script type="module" src="/turbo-virtual.js"></script>`;
+${script}`;
 
 function fixturePage(params: URLSearchParams): string {
   const options = pageOptions(params);
@@ -252,7 +256,8 @@ function fixturePage(params: URLSearchParams): string {
     options.scroller === "shared" ? `<div id="scroller" class="scroller">${lists}</div>` : lists;
   // First, as it counts for the URLs after it.
   const base = params.has("base") ? `<base href="/">\n` : "";
-  return documentHtml("turbo-virtual fixture", base + HEAD, sections);
+  const head = headHtml(params.has("blocking") ? CLASSIC : MODULE);
+  return documentHtml("turbo-virtual fixture", base + head, sections);
 }
 
 /** A frame reload's response. No `src`: Turbo rejects a frame that references itself. */
@@ -264,7 +269,7 @@ function fixtureFrame(params: URLSearchParams): string {
 
 function otherPage(params: URLSearchParams): string {
   const back = escapeHtml(`/?${params}`);
-  return documentHtml("Another page", HEAD, `<p><a href="${back}">Back to the list</a></p>`);
+  return documentHtml("Another page", headHtml(), `<p><a href="${back}">Back to the list</a></p>`);
 }
 
 /** What `/admin` answers: the state of a list after the operation. */
@@ -437,6 +442,11 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
   if (script) return send(response, 200, await readFile(script, "utf8"), "text/javascript");
 
   switch (url.pathname) {
+    case "/turbo-virtual-classic.js": {
+      const bundle = await readFile(scripts["/turbo-virtual.js"]!, "utf8");
+      const { code } = await transform(bundle, { format: "iife" });
+      return send(response, 200, code, "text/javascript");
+    }
     case "/":
     case "/nested/list":
       return send(response, 200, fixturePage(params), "text/html");

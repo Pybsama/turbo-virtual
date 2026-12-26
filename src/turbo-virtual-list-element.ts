@@ -59,6 +59,7 @@ export class TurboVirtualListElement extends HTMLElement {
   #src: string | null = null;
   /** Whether to open at the start of the list, and not where the scroller is. */
   #returnsToStart = false;
+  #hasWarnedOfInline = false;
 
   /** Replace the page source. Defaults to {@link HttpPageSource} on `src`. */
   get source(): PageSource | null {
@@ -133,6 +134,7 @@ export class TurboVirtualListElement extends HTMLElement {
 
   disconnectedCallback(): void {
     this.#connected = false;
+    document.removeEventListener("DOMContentLoaded", this.#startParsed);
     this.#stop();
   }
 
@@ -184,7 +186,17 @@ export class TurboVirtualListElement extends HTMLElement {
     });
   }
 
+  /** One function, so that waiting twice still starts the element once. */
+  readonly #startParsed = (): void => {
+    if (!this.#running) this.#start();
+  };
+
   #start(): void {
+    // Defined before the page was parsed, the element connects without its children.
+    if (document.readyState === "loading" && !this.#findList()) {
+      document.addEventListener("DOMContentLoaded", this.#startParsed, { once: true });
+      return;
+    }
     if (this.#src !== null && this.getAttribute("src") !== this.#src) this.#dropOldList();
     const markup = this.#attempt(() => this.#readMarkup());
     if (!markup) return;
@@ -248,6 +260,7 @@ export class TurboVirtualListElement extends HTMLElement {
         this,
       );
     }
+    this.#warnOfInline();
     this.#layoutChanged(signal);
     observeLayout(this, scroller, list, () => this.#layoutChanged(signal), signal);
     this.#pins.observe(
@@ -283,12 +296,28 @@ export class TurboVirtualListElement extends HTMLElement {
     this.style.overflowAnchor = "none";
   }
 
+  /** An inline box has no height to scroll in, which looks the same as a hidden list. */
+  #warnOfInline(): void {
+    if (this.#hasWarnedOfInline || this.#scroller.target !== this) return;
+    if (getComputedStyle(this).display !== "inline") return;
+    this.#hasWarnedOfInline = true;
+    console.warn(
+      "turbo-virtual-list: no rows are loaded while the element is display: inline; " +
+        "give it display: block and a height",
+      this,
+    );
+  }
+
+  #findList(): HTMLElement | null {
+    return this.querySelector<HTMLElement>(":scope > [data-turbo-virtual-list]");
+  }
+
   /** Checks everything the element needs before it touches the DOM. */
   #readMarkup() {
     const attributes = this.#readAttributes();
     const src = this.getAttribute("src");
     if (!src) throw new TypeError("The src attribute is required");
-    const list = this.querySelector<HTMLElement>(":scope > [data-turbo-virtual-list]");
+    const list = this.#findList();
     if (!list) throw new TypeError("A child with data-turbo-virtual-list is required");
     const renderer = new Renderer(
       list,

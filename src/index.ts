@@ -6,4 +6,7 @@ export type { Page, PageRow, PageSource } from "./page-loader.ts";
 export type { Place } from "./place.ts";
 export type { RevealAlign, RevealOptions } from "./reveal.ts";
 
-customElements.define("turbo-virtual-list", TurboVirtualListElement);
+// Both builds, or one of them twice, can end up in a page.
+if (!customElements.get("turbo-virtual-list")) {
+  customElements.define("turbo-virtual-list", TurboVirtualListElement);
+}

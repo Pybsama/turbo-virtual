@@ -168,6 +168,22 @@ test("disconnecting stops everything", async ({ page }) => {
   expect(consoleErrors).toEqual([]);
 });
 
+test("loading the bundle twice does no harm", async ({ page }) => {
+  await openList(page);
+  // Another URL is another module, as the other build would be.
+  await page.evaluate(() => import(`${location.origin}/turbo-virtual.js?again`));
+  await goTo(page, "row-900");
+  await expectRealRows(page);
+});
+
+test("starts when defined before the parser has reached its children", async ({ page }) => {
+  await openList(page, { blocking: true });
+  await expectOpenedAtStart(page);
+  await goTo(page, "row-900");
+  await expectRealRows(page);
+  expect(consoleErrors).toEqual([]);
+});
+
 test("moving the element keeps it working", async ({ page }) => {
   const { list, row } = await openList(page);
   await goTo(page, "row-900");

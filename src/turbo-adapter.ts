@@ -1,7 +1,7 @@
 /** The part of `window.Turbo` that this package uses. */
 interface Turbo {
   morphElements?(current: Element, next: Element): void;
-  navigator?: { currentVisit?: object; formSubmission?: { state?: string } };
+  navigator?: { currentVisit?: object | null; formSubmission?: { state?: string } | null };
   visit(url: string, options: { action: "replace"; shouldCacheSnapshot: boolean }): void;
 }
 
@@ -27,8 +27,8 @@ export interface TurboCallbacks {
 function isBusy({ navigator }: Turbo): boolean {
   const { currentVisit, formSubmission } = navigator ?? {};
   // Turbo keeps a submission that has ended.
-  const isSubmitting = formSubmission?.state !== undefined && formSubmission.state !== "stopped";
-  return currentVisit !== undefined || isSubmitting;
+  const isSubmitting = formSubmission?.state != null && formSubmission.state !== "stopped";
+  return currentVisit != null || isSubmitting;
 }
 
 /** Whether Turbo is yet to render the page that a form submission was answered with. */

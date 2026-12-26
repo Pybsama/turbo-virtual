@@ -384,6 +384,23 @@ for (const kind of ["cards", "thread"] as const) {
   });
 }
 
+test("an inline element that is its own scroller warns once", async ({ page }) => {
+  const { list } = await openList(page);
+  const warnings: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "warning") warnings.push(message.text());
+  });
+  await connectFresh(page, { attributes: { style: "display: inline" } });
+  await list.evaluate((host) => {
+    host.parentElement!.append(host);
+    console.warn("reconnected");
+  });
+  await expect.poll(() => warnings.at(-1)).toBe("reconnected");
+  expect(warnings).toHaveLength(2);
+  expect(warnings[0]).toContain("turbo-virtual-list: ");
+  expect(warnings[0]).toContain("display: inline");
+});
+
 test("changed keys reorder the mounted rows", async ({ page }) => {
   const { list, row } = await openList(page);
   await expect(row("row-2")).toHaveAttribute("data-index", "1");
