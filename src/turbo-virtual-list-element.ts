@@ -17,7 +17,7 @@ import { Renderer } from "./renderer.ts";
 import type { RevealOptions } from "./reveal.ts";
 import { RowHeights } from "./row-height.ts";
 import { RowPages } from "./row-pages.ts";
-import { connectTurbo, type TurboHost } from "./turbo-adapter.ts";
+import { connectTurbo } from "./turbo-adapter.ts";
 
 const OVERSCAN = 5;
 const DEFAULT_PIN = ":focus-within, [data-turbo-virtual-pin]";
@@ -28,7 +28,7 @@ type ListVirtualizer = Virtualizer<HTMLElement, HTMLElement, string>;
  * `<turbo-virtual-list>`: windows the rows of a server-rendered list. Only rows
  * near the viewport are in the DOM; the rest are fetched in pages from `src`.
  */
-export class TurboVirtualListElement extends HTMLElement implements TurboHost {
+export class TurboVirtualListElement extends HTMLElement {
   static observedAttributes: string[] = ["keys", "version", "src", "pin"];
 
   #customSource: PageSource | null = null;
@@ -103,24 +103,8 @@ export class TurboVirtualListElement extends HTMLElement implements TurboHost {
     // Until then, connectedCallback is still to come and reads them all.
     if (!this.#connected) return;
     this.#srcChanged ||= name === "src";
-    if (name === "keys" || name === "version") this.refreshStarting();
+    if (name === "keys" || name === "version") this.#refreshStarting();
     else this.#queueUpdate();
-  }
-
-  /** @internal */
-  get list(): HTMLElement {
-    return this.#list;
-  }
-
-  /** @internal */
-  refreshStarting(): void {
-    if (this.#running) this.#refresh.begin();
-    this.#queueUpdate();
-  }
-
-  /** @internal */
-  refreshRows(html: string[]): void {
-    this.#refresh.receive(html);
   }
 
   /** The element that scrolls. */
@@ -134,6 +118,12 @@ export class TurboVirtualListElement extends HTMLElement implements TurboHost {
 
   // ---- Lifecycle -----------------------------------------------------------
 
+  /** Call while the DOM is still as the reader sees it. */
+  #refreshStarting(): void {
+    if (this.#running) this.#refresh.begin();
+    this.#queueUpdate();
+  }
+
   /**
    * Acts on new attributes and rows, once for all that change together. A morph is
    * synchronous, so by then it has finished.
@@ -142,7 +132,9 @@ export class TurboVirtualListElement extends HTMLElement implements TurboHost {
     if (this.#updateQueued) return;
     this.#updateQueued = true;
     queueMicrotask(() => {
-      const restart = this.#srcChanged || !this.#running;
+      // A morph can replace the list itself, for one with another tag.
+      const replaced = this.#running && this.#list.parentElement !== this;
+      const restart = this.#srcChanged || !this.#running || replaced;
       this.#updateQueued = false;
       this.#srcChanged = false;
       if (!this.#connected) return;
@@ -198,7 +190,11 @@ export class TurboVirtualListElement extends HTMLElement implements TurboHost {
       isPlaceholder: (row) => renderer.isPlaceholder(row),
       onChange: () => this.#render(),
     });
-    signal.addEventListener("abort", connectTurbo(this));
+    const disconnectTurbo = connectTurbo(this, list, {
+      refreshStarting: () => this.#refreshStarting(),
+      refreshRows: (html) => this.#refresh.receive(html),
+    });
+    signal.addEventListener("abort", disconnectTurbo);
 
     const restored = renderer.clear();
     this.#pages.add([...list.children].map((row) => ({ key: row.id, html: row.outerHTML })));

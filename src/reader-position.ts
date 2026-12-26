@@ -179,8 +179,10 @@ export class ReaderPosition {
     const { pending } = this.#place;
     const virtualizer = this.#virtualizer;
     if (!pending || !virtualizer || this.isHidden) return;
+    const before = this.#scroller.scrollTop;
     this.#scrollToPlace(virtualizer, pending);
-    this.#reportOffset();
+    // Without a scroll event to follow, virtual-core would go on as if scrolling.
+    if (this.#scroller.scrollTop !== before) this.#reportOffset();
   }
 
   /**

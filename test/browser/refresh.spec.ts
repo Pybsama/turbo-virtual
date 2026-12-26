@@ -480,3 +480,19 @@ test("a refresh leaves the browser's scroll anchoring off", async ({ page }) => 
   await refreshRows(page, fixture);
   await expect.poll(() => fixture.list.evaluate((host) => host.style.overflowAnchor)).toBe("none");
 });
+
+test("a list element that a morph replaces is taken up", async ({ page }) => {
+  const { list, row, stream } = await openList(page);
+  const html = await page.evaluate(async () => {
+    const source = await (await fetch(location.href)).text();
+    const next = new DOMParser().parseFromString(source, "text/html").querySelector("#list")!;
+    // Turbo does not morph one tag into another.
+    return next.outerHTML.replace("<ul ", "<ol ").replace("</ul>", "</ol>");
+  });
+  await stream("replace", "list", html, 'method="morph"');
+  await expect(list.locator("> ol")).toBeAttached();
+  await expect(list.locator("> ul")).not.toBeAttached();
+  await goTo(page, "row-900", 10);
+  await expect(row("row-900").locator(".t")).toHaveText("cards row-900 rev 0");
+  await expect(row("row-1")).not.toBeAttached();
+});
