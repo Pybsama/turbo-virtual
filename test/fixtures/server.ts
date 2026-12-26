@@ -267,10 +267,13 @@ function otherPage(params: URLSearchParams): string {
   return documentHtml("Another page", HEAD, `<p><a href="${back}">Back to the list</a></p>`);
 }
 
-interface AdminReply {
+/** What `/admin` answers: the state of a list after the operation. */
+export interface AdminReply {
   count: number;
   version: string;
+  /** Row ids in server order. */
   keys: string[];
+  /** `/rows` responses built and waiting. */
   held: number;
   html?: string;
 }

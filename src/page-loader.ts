@@ -1,23 +1,38 @@
 /** One row as the server rendered it. */
 export interface PageRow {
+  /** The row's `id`. */
   key: string;
+  /** The whole row element, with its own tag. */
   html: string;
 }
 
 /** A slice of rows and the list version they were rendered from. */
 export interface Page {
+  /** In list order. */
   rows: PageRow[];
+  /** What the list's `version` attribute is for the same rows; null when unknown. */
   version: string | null;
 }
 
 /** Where pages of rows come from. */
 export interface PageSource {
+  /**
+   * Fetches the rows from `offset` on. A page with fewer rows than `limit` counts as out
+   * of date, unless the list ends there.
+   *
+   * @param offset - Index of the first row; a multiple of `limit`.
+   * @param limit - Rows per page: the list's `page-size`.
+   * @param signal - Aborted when the page is no longer wanted.
+   * @returns The page. A rejection counts as a failure, and is reported as
+   * `turbo-virtual:error` unless the page is no longer wanted.
+   */
   load(offset: number, limit: number, signal: AbortSignal): Promise<Page>;
 }
 
 /** Configuration of a {@link PageLoader}. */
 export interface PageLoaderOptions {
   source: PageSource;
+  /** Rows per page. */
   pageSize: number;
   /** Receives each page that is still current when it arrives. */
   onPage(offset: number, page: Page): void;
@@ -70,8 +85,9 @@ export class PageLoader {
   }
 
   /**
-   * Call when the rows of a page change. Aborts its request and never delivers it;
-   * the next {@link PageLoader.want} requests it again.
+   * Call when the rows of a page change. Aborts its request, if one is in flight, and
+   * never delivers it; the next {@link PageLoader.want} requests it again. A page that
+   * has failed stays failed until {@link PageLoader.retry}.
    */
   supersede(offset: number): void {
     const controller = this.#inFlight.get(offset);

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-element.ts";
+import type { AdminReply } from "../fixtures/server.ts";
 
 declare global {
   interface Window {
@@ -27,16 +28,6 @@ export interface ListOptions {
   tags?: [list: string, row: string];
   /** Sets `announce-position` on the lists. */
   announce?: boolean;
-}
-
-export interface AdminReply {
-  count: number;
-  version: string;
-  /** Row ids in server order. */
-  keys: string[];
-  /** `/rows` responses built and waiting. */
-  held: number;
-  html?: string;
 }
 
 export interface Fixture {
