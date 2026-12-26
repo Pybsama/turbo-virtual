@@ -1,15 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { expect, type Locator, type Page } from "@playwright/test";
+import type { TurboGlobal } from "@hotwired/turbo";
 import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-element.ts";
 import type { AdminReply } from "../fixtures/server.ts";
 
 declare global {
   interface Window {
-    Turbo: {
-      session: { refresh(url: string): void };
-      visit(url: string): void;
-      renderStreamMessage(message: string): void;
-    };
+    // The published types leave `refresh` out.
+    Turbo: TurboGlobal & { session: { refresh(url: string): void } };
   }
 }
 

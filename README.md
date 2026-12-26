@@ -216,7 +216,8 @@ list.addEventListener("turbo-virtual:stale", (event) => {
 - A row that is not pinned loses what is not in its server HTML when it leaves the DOM, such as text typed into it or changes made by a script.
 - `src` is required, also when every row is inline.
 - The server contract must hold, or the list can refresh repeatedly: the `X-Turbo-Virtual-Version` header must equal the `version` attribute of the same server state, `page-size` must equal the server's page size, and `version` must not change on every response.
-- A page refresh requested by a stale list waits while a Turbo visit or form submission is under way. After a declined `data-turbo-confirm` dialog, it waits for the next visit or submission.
+- A refresh requested by a stale list waits while Turbo is busy: for a page refresh with a visit or a form submission, for a frame with loading that frame or a form submission. If you have set `Turbo.config.forms.confirm`, a page refresh also waits while your dialog for `data-turbo-confirm` is open, and after the reader has declined, until the next visit or submission.
+- The package has to be loaded before a Turbo visit or submission starts to know that it is under way.
 - For the page as scroller, use `scroller="window"`. A selector that matches `html` or `body` means the window too. A page whose `body` element is itself the scroll container is not supported.
 - When content above the element, inside an outer scroller, changes height outside a refresh, the element notices only at its next render.
 - A list that is hidden with `display: none` inside an outer scroller that stays visible is not detected as hidden.

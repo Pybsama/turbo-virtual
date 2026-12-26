@@ -17,8 +17,12 @@ declare global {
     renders: number;
     /** How often Turbo has finished loading a page. */
     loads: number;
+    /** How many of Turbo's requests have been canceled. */
+    canceled: number;
     /** Whether each form submission that has ended was a success. */
     submitted: boolean[];
+    /** Confirms a form. */
+    answer(): void;
     /** Elements that a refresh has to keep. */
     kept: Element[];
   }
@@ -47,9 +51,13 @@ const watch = (page: Page) =>
     window.renders = 0;
     window.loads = 0;
     window.submitted = [];
+    window.canceled = 0;
+    document.addEventListener("turbo:before-fetch-request", ({ detail }) => {
+      detail.fetchOptions.signal!.addEventListener("abort", () => window.canceled++);
+    });
     document.addEventListener("turbo:load", () => window.loads++);
-    document.addEventListener("turbo:submit-end", (event) => {
-      window.submitted.push((event as CustomEvent<{ success: boolean }>).detail.success);
+    document.addEventListener("turbo:submit-end", ({ detail }) => {
+      window.submitted.push(detail.success);
     });
     document.addEventListener("turbo-virtual:stale", (event) => {
       const { reason } = (event as CustomEvent<{ reason: string }>).detail;
@@ -191,15 +199,30 @@ async function goStale(page: Page, fixture: Fixture): Promise<string> {
   return version;
 }
 
-/** Submits a form that is in no frame. */
-const submitForm = (page: Page, action: string) =>
-  page.evaluate((action) => {
-    const form = document.createElement("form");
-    form.method = "post";
-    form.action = action;
-    document.body.append(form);
-    form.requestSubmit();
-  }, action);
+/** Submits a form that is in no frame, or in a frame of its own beside the list. */
+const submitForm = (
+  page: Page,
+  action: string,
+  { confirm, framed = false }: { confirm?: string; framed?: boolean } = {},
+) =>
+  page.evaluate(
+    ([action, confirm, framed]) => {
+      const form = document.createElement("form");
+      form.method = "post";
+      form.action = action;
+      if (confirm !== undefined) form.dataset["turboConfirm"] = confirm;
+      const parent = framed ? document.createElement("turbo-frame") : document.body;
+      parent.append(form);
+      if (framed) {
+        parent.id = "side";
+        document.body.append(parent);
+      }
+      form.requestSubmit();
+    },
+    [action, confirm, framed] as const,
+  );
+
+const canceled = (page: Page) => page.evaluate(() => window.canceled);
 
 test("a stale list does not keep the reader from leaving", async ({ page }) => {
   const fixture = await openList(page);
@@ -282,6 +305,190 @@ for (const { name, built, pages } of [
     await goTo(page, "row-900");
     await expect(fixture.row("row-900")).toHaveAttribute("data-index", "900");
     expect(requests).toEqual(pages);
+    expect(await seen(page)).toEqual([STALE_VERSION]);
+  });
+}
+
+for (const { name, built, requested } of [
+  { name: "an older response is followed by one more", built: true, requested: 2 },
+  { name: "a newer response is enough", built: false, requested: 1 },
+]) {
+  test(`when the list goes stale during a reload of its frame, ${name}`, async ({ page }) => {
+    const fixture = await openList(page, { mode: "frame" });
+    await watch(page);
+    const requests = refreshRequests(page);
+    const { held, release } = await holdNext(page, "/frame", { built });
+    await page.evaluate(() => void document.querySelector("turbo-frame")!.reload());
+    await held;
+    const version = await goStale(page, fixture);
+    release();
+    await expect(fixture.list).toHaveAttribute("version", version);
+    await expect.poll(() => renders(page)).toBe(requested);
+    await goTo(page, "row-900");
+    await expect(fixture.row("row-900")).toHaveAttribute("data-index", "900");
+    expect(requests).toEqual(Array.from({ length: requested }, () => "/frame"));
+    expect(await canceled(page)).toBe(0);
+    expect(await seen(page)).toEqual([STALE_VERSION]);
+  });
+}
+
+test("a refresh still comes when the reload it waited for fails", async ({ page }) => {
+  const fixture = await openList(page, { mode: "frame" });
+  await watch(page);
+  const requests = refreshRequests(page);
+  let fail = () => {};
+  const failed = new Promise<void>((resolve) => (fail = resolve));
+  await page.route(
+    (url) => url.pathname === "/frame",
+    async (route) => {
+      await failed;
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await page.evaluate(() => void document.querySelector("turbo-frame")!.reload());
+  await expect.poll(() => requests).toEqual(["/frame"]);
+  const version = await goStale(page, fixture);
+  fail();
+  await expect(fixture.list).toHaveAttribute("version", version);
+  expect(requests).toEqual(["/frame", "/frame"]);
+  // Turbo throws a frame's network error for nobody to catch.
+  expect(errors).toHaveLength(1);
+  errors.length = 0;
+});
+
+test("a reveal resolves null when the reload of the frame fails", async ({ page }) => {
+  const { admin } = await openList(page, { mode: "frame" });
+  await page.route(
+    (url) => url.pathname === "/frame",
+    (route) => route.abort(),
+  );
+  await admin("move", { from: 264, to: 270 });
+  expect(await revealLog(page)).toEqual(["stale", "null"]);
+  await expect.poll(() => errors.length).toBe(1);
+  errors.length = 0;
+});
+
+for (const answer of ["a stream", "its frame", "nothing"] as const) {
+  test(`a refresh waits for a form in a frame, answered with ${answer}`, async ({ page }) => {
+    const fixture = await openList(page);
+    await watch(page);
+    const requests = refreshRequests(page);
+    if (answer !== "a stream") {
+      const body = answer === "nothing" ? "" : `<turbo-frame id="side">Saved</turbo-frame>`;
+      await page.route(
+        (url) => url.pathname === "/submit",
+        (route) => route.fulfill({ contentType: "text/html", body }),
+      );
+    }
+    const { held, release } = await holdNext(page, "/submit");
+    await submitForm(page, "/submit", { framed: true });
+    await held;
+    const version = await goStale(page, fixture);
+    expect(requests).toEqual([]);
+    release();
+    await expect(fixture.list).toHaveAttribute("version", version);
+    expect(await page.evaluate(() => window.submitted)).toEqual([true]);
+    // The frame's answer, if it has one, and the refresh.
+    await expect.poll(() => renders(page)).toBe(answer === "its frame" ? 2 : 1);
+    expect(await canceled(page)).toBe(0);
+    expect(requests).toEqual(["/"]);
+  });
+}
+
+test("a refresh waits for an answer that has yet to be confirmed", async ({ page }) => {
+  const fixture = await openList(page);
+  await watch(page);
+  const requests = refreshRequests(page);
+  await page.evaluate(() => {
+    window.Turbo.config.forms.confirm = () =>
+      new Promise((resolve) => (window.answer = () => resolve(true)));
+  });
+  await submitForm(page, "/submit", { confirm: "Sure?" });
+  const version = await goStale(page, fixture);
+  expect(requests).toEqual([]);
+  await page.evaluate(() => window.answer());
+  await expect(fixture.list).toHaveAttribute("version", version);
+  expect(await page.evaluate(() => window.submitted)).toEqual([true]);
+  expect(requests).toEqual(["/"]);
+});
+
+test("a refresh waits after a dialog of the application's own is declined", async ({ page }) => {
+  const fixture = await openList(page);
+  await watch(page);
+  const requests = refreshRequests(page);
+  await page.evaluate(() => {
+    window.Turbo.config.forms.confirm = () => Promise.resolve(false);
+  });
+  await submitForm(page, "/submit?declined", { confirm: "Sure?" });
+  const version = await goStale(page, fixture);
+  expect(requests).toEqual([]);
+  // Nothing tells of the refusal, but the next submission ends the wait.
+  await submitForm(page, "/submit");
+  await expect(fixture.list).toHaveAttribute("version", version);
+  expect(await page.evaluate(() => window.submitted)).toEqual([true]);
+});
+
+/** What leaves Turbo with nothing to do, without an event that says so. */
+const quietEndings: Record<string, (page: Page) => Promise<void>> = {
+  "a declined form": async (page) => {
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await submitForm(page, "/submit", { confirm: "Sure?" });
+  },
+  "a visit that a declined form has canceled": async (page) => {
+    const { held } = await holdNext(page, "/other");
+    await page.evaluate(() => window.Turbo.visit("/other"));
+    await held;
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await submitForm(page, "/submit", { confirm: "Sure?" });
+    await expect.poll(() => canceled(page)).toBe(1);
+  },
+  "a visit answered with a stream": async (page) => {
+    const answered = page.waitForResponse((response) => response.url().endsWith("/submit"));
+    await page.evaluate(() => window.Turbo.visit("/submit", { acceptsStreamResponse: true }));
+    await answered;
+  },
+  "a form answered with nothing": async (page) => {
+    await page.route(
+      (url) => url.pathname === "/submit",
+      (route) => route.fulfill({ status: 422, contentType: "text/html", body: "" }),
+    );
+    await submitForm(page, "/submit");
+    await expect.poll(() => page.evaluate(() => window.submitted)).toEqual([false]);
+  },
+  "a visit after a form that the application has canceled": async (page) => {
+    await page.evaluate(() => {
+      document.addEventListener("turbo:before-visit", (event) => event.preventDefault(), {
+        once: true,
+      });
+    });
+    await submitForm(page, "/submit?to=/other");
+    await expect.poll(() => page.evaluate(() => window.submitted)).toEqual([true]);
+  },
+  "a visit that another one has canceled": async (page) => {
+    const { held } = await holdNext(page, "/other");
+    await page.evaluate(() => window.Turbo.visit("/other"));
+    await held;
+    await page.evaluate(() => window.Turbo.visit(location.href, { action: "replace" }));
+    await expect.poll(() => page.evaluate(() => window.loads)).toBe(1);
+  },
+  "a return from the browser's page cache": async (page) => {
+    const { held } = await holdNext(page, "/other");
+    await page.evaluate(() => window.Turbo.visit("/other"));
+    await held;
+    // Browsers under test do not keep pages.
+    await page.evaluate(() =>
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })),
+    );
+  },
+};
+for (const [name, end] of Object.entries(quietEndings)) {
+  test(`a stale list is refreshed after ${name}`, async ({ page }) => {
+    const fixture = await openList(page);
+    await watch(page);
+    await end(page);
+    const version = await goStale(page, fixture);
+    await expect(fixture.list).toHaveAttribute("version", version);
     expect(await seen(page)).toEqual([STALE_VERSION]);
   });
 }

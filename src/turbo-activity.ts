@@ -1,0 +1,206 @@
+import type {
+  FetchResponse,
+  FrameElement,
+  TurboBeforeFetchResponseEvent,
+  TurboGlobal,
+} from "@hotwired/turbo";
+
+/** `window.Turbo`, when the page runs Turbo. */
+export function pageTurbo(): TurboGlobal | undefined {
+  return typeof Turbo === "undefined" ? undefined : Turbo;
+}
+
+/**
+ * What Turbo is busy with, as its public events tell. A request that is canceled ends
+ * without an event, but its signal says so.
+ */
+class TurboActivity {
+  /** The page visit under way, with the signal of its request if it makes one. */
+  #visit: { signal: AbortSignal | null } | null = null;
+  /** Of the request that the next `turbo:visit` is about. */
+  #visitSignal: AbortSignal | null = null;
+  /** The requests of the form submissions under way. */
+  readonly #submissions = new Set<AbortSignal>();
+  /** Whether a form has been answered with HTML that is yet to be rendered. */
+  #isAnswered = false;
+  /** The submission that the reader has been asked to confirm. */
+  #unconfirmed: SubmitEvent | null = null;
+  /** The request under way for each frame that is loading. */
+  readonly #frames = new Map<EventTarget, AbortSignal>();
+  readonly #responses = new WeakMap<FetchResponse, TurboBeforeFetchResponseEvent>();
+  readonly #listeners = new Set<() => void>();
+
+  constructor() {
+    // On the way down, before the application can stop an event.
+    const on: typeof document.addEventListener = (type: string, listener: EventListener) =>
+      document.addEventListener(type, listener, { capture: true });
+
+    on("turbo:before-fetch-request", ({ target, detail }) => {
+      const signal = detail.fetchOptions.signal!;
+      if (target instanceof HTMLFormElement) this.#submitting(target, signal);
+      else if (isFrame(target)) this.#frameLoading(target, signal);
+      else if (target === document.documentElement) this.#visitSignal = signal;
+    });
+    on("turbo:before-fetch-response", (event) => {
+      this.#responses.set(event.detail.fetchResponse, event);
+      if (event.target !== document.documentElement) return;
+      // Such as a stream, which Turbo renders without ending the visit.
+      afterDispatch(() => event.defaultPrevented && this.#visitEnded());
+    });
+    on("turbo:fetch-request-error", ({ target }) => this.#frameEnded(target));
+    on("turbo:frame-missing", ({ target }) => {
+      this.#frameEnded(target);
+      this.#answerRendered();
+    });
+    on("turbo:frame-load", () => this.#answerRendered());
+    on("turbo:render", () => this.#answerRendered());
+
+    on("turbo:before-visit", (event) => {
+      afterDispatch(() => event.defaultPrevented && this.#answerRendered());
+    });
+    on("turbo:visit", () => {
+      const signal = this.#visitSignal;
+      const visit = (this.#visit = { signal });
+      this.#visitSignal = null;
+      // It takes the place of whatever the page was doing.
+      this.#isAnswered = false;
+      this.#unconfirmed = null;
+      signal?.addEventListener("abort", () => {
+        if (this.#visit === visit) this.#visitEnded();
+      });
+    });
+    on("turbo:load", () => this.#visitEnded());
+
+    on("turbo:submit-end", ({ detail }) => {
+      const { success, fetchResponse, formSubmission } = detail;
+      // Not one that was canceled, which has ended already.
+      if (!this.#submissions.delete(formSubmission.fetchRequest.fetchOptions.signal!)) return;
+      // Turbo gives no `success` for a response that it rejects.
+      const isRendered =
+        success !== undefined &&
+        fetchResponse?.isHTML &&
+        !this.#responses.get(fetchResponse)?.defaultPrevented;
+      if (isRendered) this.#answered(fetchResponse);
+      this.#changed();
+    });
+
+    // Turbo has no event for a form that waits for a confirmation, which a visit would
+    // cancel. It keeps those it takes from the window.
+    window.addEventListener("submit", (event) => this.#submitted(event), { capture: true });
+    window.addEventListener("submit", (event) => this.#confirmed(event));
+
+    // Turbo may have been stopped halfway when the browser put the page away.
+    window.addEventListener("pageshow", ({ persisted }) => {
+      if (!persisted) return;
+      this.#visit = null;
+      this.#submissions.clear();
+      this.#isAnswered = false;
+      this.#unconfirmed = null;
+      this.#frames.clear();
+      this.#changed();
+    });
+  }
+
+  /** Whether a new visit would cancel something, or take the page from under it. */
+  get isPageBusy(): boolean {
+    return this.#visit !== null || this.#unconfirmed !== null || this.#isSubmitting;
+  }
+
+  /** Whether `frame` is loading, or a form is being submitted whose answer may be for it. */
+  isFrameBusy(frame: Element): boolean {
+    return this.#frames.has(frame) || this.#isSubmitting;
+  }
+
+  /** Calls `listener` whenever something has ended, though something else may be under way. */
+  onChange(listener: () => void, signal: AbortSignal): void {
+    this.#listeners.add(listener);
+    signal.addEventListener("abort", () => this.#listeners.delete(listener));
+  }
+
+  get #isSubmitting(): boolean {
+    return this.#submissions.size > 0 || this.#isAnswered;
+  }
+
+  #changed(): void {
+    for (const listener of this.#listeners) listener();
+  }
+
+  #visitEnded(): void {
+    this.#visit = null;
+    this.#changed();
+  }
+
+  #submitted(event: SubmitEvent): void {
+    const { submitter, target } = event;
+    // Turbo drops an answer that it has yet to render.
+    this.#isAnswered = false;
+    const asks = [submitter, target as Element].some((element) =>
+      element?.hasAttribute("data-turbo-confirm"),
+    );
+    this.#unconfirmed = asks ? event : null;
+    this.#changed();
+    // The browser's own dialog has been answered by then. Of another one, nothing tells
+    // that the reader has declined; that is only known once something else happens.
+    if (asks) {
+      setTimeout(() => {
+        if (typeof pageTurbo()?.config.forms.confirm !== "function") this.#confirmed(event);
+      });
+    }
+  }
+
+  /** Call when a submission no longer waits for the reader. */
+  #confirmed(event: SubmitEvent): void {
+    if (this.#unconfirmed !== event) return;
+    this.#unconfirmed = null;
+    this.#changed();
+  }
+
+  #submitting(form: HTMLFormElement, signal: AbortSignal): void {
+    this.#submissions.add(signal);
+    if (this.#unconfirmed?.target === form) this.#unconfirmed = null;
+    signal.addEventListener("abort", () => {
+      if (this.#submissions.delete(signal)) this.#changed();
+    });
+  }
+
+  #answered(response: FetchResponse): void {
+    this.#isAnswered = true;
+    void response.responseHTML.then((html) => {
+      // Turbo ignores it then.
+      if (!html) this.#answerRendered();
+    });
+  }
+
+  #answerRendered(): void {
+    this.#isAnswered = false;
+    this.#changed();
+  }
+
+  #frameLoading(frame: FrameElement, signal: AbortSignal): void {
+    this.#frames.set(frame, signal);
+    const end = () => {
+      if (this.#frames.get(frame) === signal) this.#frameEnded(frame);
+    };
+    signal.addEventListener("abort", end);
+    // Turbo sets this promise once the request is under way, and resolves it when the
+    // response has been rendered, but never when that lacks the frame.
+    afterDispatch(() => void frame.loaded.then(end));
+  }
+
+  #frameEnded(frame: EventTarget | null): void {
+    if (frame && this.#frames.delete(frame)) this.#changed();
+  }
+}
+
+/** Runs `action` when all listeners have seen the event that is being dispatched. */
+function afterDispatch(action: () => void): void {
+  // Turbo dispatches from a script, which microtasks wait for.
+  queueMicrotask(action);
+}
+
+function isFrame(target: EventTarget | null): target is FrameElement {
+  return target instanceof Element && target.localName === "turbo-frame";
+}
+
+/** From the start, as a list can come with a visit that is still under way. */
+export const turboActivity = new TurboActivity();
