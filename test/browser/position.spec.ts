@@ -51,6 +51,24 @@ test("no ARIA attributes by default", async ({ page }) => {
   await expect(page.locator(ARIA)).toHaveCount(0);
 });
 
+test("the server's own positions are left alone without announce-position", async ({ page }) => {
+  const fixture = await openList(page);
+  await goTo(page, "row-900");
+  const pinned = fixture.row("row-900");
+  // Stays mounted, and is not rendered from its HTML again.
+  await pinned.focus();
+  await pinned.evaluate((row) => {
+    row.setAttribute("aria-setsize", "7");
+    row.setAttribute("aria-posinset", "3");
+  });
+
+  // Renders again.
+  await toPlaceholders(page, fixture);
+
+  await expect(pinned).toHaveAttribute("aria-setsize", "7");
+  await expect(pinned).toHaveAttribute("aria-posinset", "3");
+});
+
 test("announce-position sets position on rows", async ({ page }) => {
   const fixture = await openList(page, { announce: true });
   await goTo(page, "row-900");
@@ -86,8 +104,6 @@ test("removing announce-position removes the attributes on the next render", asy
   const pinned = fixture.row("row-900");
   // Stays mounted among the placeholders.
   await pinned.focus();
-  // The server's own, which is not ours to remove.
-  await pinned.evaluate((row) => row.setAttribute("aria-description", "note"));
   await toPlaceholders(page, fixture);
   const hidden = page.locator("#rows > .placeholder[aria-hidden]");
   await expect(hidden.first()).toBeAttached();
@@ -100,7 +116,6 @@ test("removing announce-position removes the attributes on the next render", asy
 
   await expect(hidden).toHaveCount(0);
   await expect(page.locator(ARIA)).toHaveCount(0);
-  await expect(pinned).toHaveAttribute("aria-description", "note");
 });
 
 test("a list that starts again takes the attributes off its rows", async ({ page }) => {

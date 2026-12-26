@@ -25,7 +25,9 @@ const DEFAULT_PIN = ":focus-within, [data-turbo-virtual-pin]";
  *
  * With the boolean attribute `announce-position`, off by default, rows get
  * `aria-setsize` and `aria-posinset`, and placeholders `aria-hidden="true"`. A change
- * of it takes effect at the next render. Not yet checked with a screen reader.
+ * of it takes effect at the next render. While on, it overwrites any `aria-setsize` and
+ * `aria-posinset` the server put on rows, and turning it off removes them rather than
+ * restoring them. Not yet checked with a screen reader.
  */
 export class TurboVirtualListElement extends HTMLElement {
   static observedAttributes: string[] = ["keys", "version", "src", "pin"];
