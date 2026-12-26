@@ -242,6 +242,27 @@ export async function goTo(page: Page, key: string, offset = 0, listId = "list")
   await expectPlace(page, key, offset, listId);
 }
 
+/** Scrolls the nth row, mounted as content or placeholder, to the top of the viewport. */
+export async function showRow(page: Page, n: number): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.locator("#list").evaluate((host, index) => {
+          const rows = [...host.querySelectorAll("#rows > *")];
+          const first = Number(rows[0]!.getAttribute("data-index"));
+          const row = rows[index - first];
+          const { top, height } = (row ?? rows[0]!).getBoundingClientRect();
+          const delta = row
+            ? top - host.getBoundingClientRect().top - host.clientTop
+            : (index - first) * height;
+          host.scrollTop += delta;
+          return Math.abs(delta);
+        }, n - 1),
+      { intervals: [50] },
+    )
+    .toBeLessThanOrEqual(1);
+}
+
 /**
  * Scrolls 60000 px down with the wheel, again when the browser undoes it, and answers
  * the place where that ends.

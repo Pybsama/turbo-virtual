@@ -9,12 +9,13 @@ const PAGE_SIZE = 2;
 function setup() {
   const answer = vi.fn<(offset: number) => Promise<Page>>();
   const onStale = vi.fn();
+  const onChange = vi.fn();
   const pages = new RowPages({
     source: { load: answer },
     pageSize: PAGE_SIZE,
     keys: new KeyList(["a", "b", "c", "d"]),
     version: "1",
-    onChange: vi.fn(),
+    onChange,
     onStale,
     onError: vi.fn(),
   });
@@ -32,7 +33,7 @@ function setup() {
     pages.replaceKeys(new KeyList(["a", "b", "c", "d"]), "1");
     pages.markStale();
   };
-  return { pages, answer, onStale, load, refreshUnchanged };
+  return { pages, answer, onStale, onChange, load, refreshUnchanged };
 }
 
 const page = (keys: string, version: string | null = "1"): Page => ({
@@ -127,6 +128,22 @@ describe("RowPages", () => {
     expect(pages.get("b")).toBe('<li id="b"></li>');
     expect(pages.get("x")).toBeUndefined();
     expect(pages.unavailable("a")).toBe(true);
+  });
+
+  test("confirms the rows of a page only once it is known to fit", async () => {
+    const { pages, load, onStale, onChange } = setup();
+    await load(0, page("ab", "2"));
+    expect(onStale.mock.invocationCallOrder[0]).toBeLessThan(onChange.mock.invocationCallOrder[0]!);
+    expect(pages.isConfirmed("a")).toBe(false);
+    expect(pages.unavailable("a")).toBe(true);
+
+    pages.replaceKeys(new KeyList(["b", "a", "c", "d"]), "2");
+    pages.markStale();
+    // Not confirmed yet, but its page is about to be requested.
+    expect(pages.isConfirmed("a")).toBe(false);
+    expect(pages.unavailable("a")).toBe(false);
+    await load(0, page("ba", "2"));
+    expect(pages.isConfirmed("a")).toBe(true);
   });
 
   test("ignores the invalidation of a row it does not have", () => {

@@ -87,22 +87,24 @@ export function connectTurbo(
 }
 
 /**
- * Asks the server for a new `host`: through the closest frame that can reload, or else the page.
- *
- * @returns False when Turbo is busy with the page; ask again when it is idle.
+ * What became of a request for a refresh: `busy` when Turbo has to finish something first,
+ * so ask again when it is idle; `impossible` without Turbo.
  */
-export function requestRefresh(host: HTMLElement): boolean {
+export type RefreshRequest = "started" | "busy" | "impossible";
+
+/** Asks the server for a new `host`: through the closest frame that can reload, or else the page. */
+export function requestRefresh(host: HTMLElement): RefreshRequest {
   const frame = host.closest<HTMLElement & { reload?(): Promise<void> }>("turbo-frame[src]");
   // Without Turbo it is an unknown element.
   if (frame?.reload) {
     void frame.reload();
-    return true;
+    return "started";
   }
   const Turbo = pageTurbo();
-  if (!Turbo) return true;
-  if (isBusy(Turbo)) return false;
+  if (!Turbo) return "impossible";
+  if (isBusy(Turbo)) return "busy";
   // Turbo takes a replace visit to the same path for a page refresh. Its own
   // `session.refresh` does nothing on a page with a `<base>`.
   Turbo.visit(location.href, { action: "replace", shouldCacheSnapshot: false });
-  return true;
+  return "started";
 }

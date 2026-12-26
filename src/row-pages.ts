@@ -13,7 +13,7 @@ export interface RowPagesOptions {
   keys: KeyList;
   /** The version the keys belong to. */
   version: string;
-  /** Called when a page has brought rows, or has failed. */
+  /** Called when a page has brought rows, after any `onStale` for it, or has failed. */
   onChange(): void;
   /**
    * Called when a page does not fit the keys. Not again until a refresh has brought other
@@ -39,6 +39,8 @@ export class RowPages {
   readonly #reported = new Map<number, string | null>();
   /** Rows their own page did not bring; asking for it again would loop. */
   readonly #missing = new Set<string>();
+  /** Rows whose HTML came in a page that did not fit: shown, but not to be relied on. */
+  readonly #unconfirmed = new Set<string>();
 
   constructor(options: RowPagesOptions) {
     const { source, pageSize, keys, version } = options;
@@ -68,10 +70,20 @@ export class RowPages {
     return this.#isStale;
   }
 
-  /** Whether there is no HTML for a row, as its page has failed or came without it. */
+  /** Whether the HTML of a row is held, and came with an order that fits the keys. */
+  isConfirmed(key: string): boolean {
+    return this.#cache.get(key) !== undefined && !this.#unconfirmed.has(key);
+  }
+
+  /** Whether a row is not confirmed, as its page has failed, came without it or did not fit. */
   unavailable(key: string): boolean {
-    if (this.#cache.get(key) !== undefined) return false;
-    return this.#missing.has(key) || this.#loader.failedAt(this.#pageOf(this.#keys.indexOf(key)));
+    if (this.isConfirmed(key)) return false;
+    return (
+      this.#missing.has(key) ||
+      this.#loader.failedAt(this.#pageOf(this.#keys.indexOf(key))) ||
+      // One that is not fresh is about to be requested again.
+      (this.#unconfirmed.has(key) && this.#cache.isFresh(key))
+    );
   }
 
   /** The HTML of a row, fresh or stale. */
@@ -85,6 +97,7 @@ export class RowPages {
       if (!this.#keys.has(key)) continue;
       this.#cache.set(key, html);
       this.#missing.delete(key);
+      this.#unconfirmed.delete(key);
     }
   }
 
@@ -159,16 +172,20 @@ export class RowPages {
 
   #arrived(offset: number, page: Page): void {
     const expected = this.#keys.keys.slice(offset, offset + this.#pageSize);
+    const reason = this.#mismatch(expected, page);
     // Of a page that does not fit, too: they are the server's rows, wherever they belong.
     this.add(page.rows);
     for (const key of expected) {
       if (!this.#cache.isFresh(key)) this.#missing.add(key);
     }
+    if (reason) {
+      for (const { key } of page.rows) if (this.#keys.has(key)) this.#unconfirmed.add(key);
+      this.#reportStale(reason, offset, page.version);
+    } else {
+      this.#noteFit(offset, page.version);
+    }
+    // Last, so that nobody acts on the rows before it is known whether they fit.
     this.#options.onChange();
-
-    const reason = this.#mismatch(expected, page);
-    if (reason) this.#reportStale(reason, offset, page.version);
-    else this.#noteFit(offset, page.version);
   }
 
   #reportStale(reason: StaleDetail["reason"], offset: number, version: string | null): void {

@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-element.ts";
-import { expectPlace, type Fixture, goTo, openList, rowRequests } from "./helpers.ts";
+import { expectPlace, type Fixture, goTo, openList, rowRequests, showRow } from "./helpers.ts";
 
 /** An event of the element, as a listener on the document saw it. */
 interface Seen {
@@ -177,6 +177,12 @@ async function freeze(page: Page, path: string, status = 200): Promise<void> {
   );
 }
 
+/** Scrolls to a row that a page of another version brings, which `reveal` would not answer. */
+async function showStaleRow(page: Page, fixture: Fixture, n: number): Promise<void> {
+  await showRow(page, n);
+  await expect(text(fixture, `row-${n}`)).toHaveText(`cards row-${n} rev 0`);
+}
+
 /** Has the list find out that it is stale, without scrolling. */
 async function goStale(page: Page, fixture: Fixture): Promise<string> {
   const { version } = await fixture.admin("move", { from: 1500, to: 10 });
@@ -309,8 +315,8 @@ test("a refresh that had to wait is made once, even when it does not help", asyn
   await goStale(page, fixture);
   release();
   await expect.poll(() => page.evaluate(() => window.loads)).toBe(2);
-  await goTo(page, "row-900");
-  await goTo(page, "row-600");
+  await showStaleRow(page, fixture, 900);
+  await showStaleRow(page, fixture, 600);
   expect(requests).toEqual(["/", "/"]);
   expect(await seen(page)).toEqual([STALE_VERSION]);
 });
@@ -325,9 +331,9 @@ test("a stale list in a frame does without Turbo", async ({ page }) => {
     Object.assign(document.querySelector("turbo-frame")!, { reload: undefined });
   });
   await fixture.admin("move", { from: 1500, to: 10 });
-  await goTo(page, "row-900");
+  await showStaleRow(page, fixture, 900);
   await expect.poll(() => seen(page)).toEqual([STALE_VERSION]);
-  await goTo(page, "row-600");
+  await showStaleRow(page, fixture, 600);
   expect(requests).toEqual([]);
 });
 
@@ -341,15 +347,71 @@ for (const mode of ["frame", "page"] as const) {
     const requests = refreshRequests(page);
     const version = (await fixture.list.getAttribute("version"))!;
     await fixture.admin("move", { from: 1500, to: 10 });
-    await goTo(page, "row-900");
+    await showStaleRow(page, fixture, 900);
     await expect.poll(() => seen(page)).toEqual([STALE_VERSION]);
     // More pages of the other version.
-    await goTo(page, "row-600");
+    await showStaleRow(page, fixture, 600);
     expect(await seen(page)).toEqual([STALE_VERSION]);
     expect(requests).toEqual([]);
     await expect(fixture.list).toHaveAttribute("version", version);
   });
 }
+
+/** Reveals row-265 with focus, and answers what happened, in order. */
+const revealLog = (page: Page) =>
+  page.evaluate(async () => {
+    const log: string[] = [];
+    const host = document.querySelector<TurboVirtualListElement>("#list")!;
+    host.addEventListener("turbo-virtual:stale", () => log.push("stale"));
+    host.addEventListener("focusin", ({ target }) => log.push(`focus ${(target as Element).id}`));
+    const row = await host.reveal("row-265", { focus: true });
+    log.push(row ? `${row.id} at ${row.dataset["index"]}` : "null");
+    return log;
+  });
+
+for (const mode of ["frame", "page"] as const) {
+  // Both places are on the same page of rows.
+  test(`a reveal on a stale list waits for the new order (${mode})`, async ({ page }) => {
+    const fixture = await openList(page, { mode });
+    await fixture.admin("move", { from: 264, to: 270 });
+    expect(await revealLog(page)).toEqual(["stale", "focus row-265", "row-265 at 270"]);
+    await expect(fixture.row("row-265")).toBeFocused();
+    await expectPlace(page, "row-265", 0);
+  });
+}
+
+test("a reveal follows a row to another page of a stale list", async ({ page }) => {
+  const { admin } = await openList(page);
+  await admin("move", { from: 264, to: 1000 });
+  expect(await revealLog(page)).toEqual(["stale", "focus row-265", "row-265 at 1000"]);
+  await expectPlace(page, "row-265", 0);
+});
+
+test("a reveal resolves null when the new order lacks the row", async ({ page }) => {
+  const { admin } = await openList(page);
+  await admin("remove", { id: "row-265" });
+  expect(await revealLog(page)).toEqual(["stale", "null"]);
+});
+
+test("a reveal resolves null when the stale event is canceled", async ({ page }) => {
+  const { admin, list, row } = await openList(page);
+  await list.evaluate((host) => {
+    host.addEventListener("turbo-virtual:stale", (event) => event.preventDefault());
+  });
+  await admin("move", { from: 264, to: 270 });
+  expect(await revealLog(page)).toEqual(["stale", "null"]);
+  // The rows are shown all the same, but the next reveal does not trust them either.
+  await expect(row("row-265").locator(".t")).toHaveText("cards row-265 rev 0");
+  expect(await revealLog(page)).toEqual(["null"]);
+  await expect(row("row-265")).not.toBeFocused();
+});
+
+test("a reveal resolves null when the refresh does not help", async ({ page }) => {
+  const { admin } = await openList(page);
+  await freeze(page, "/");
+  await admin("move", { from: 264, to: 270 });
+  expect(await revealLog(page)).toEqual(["stale", "null"]);
+});
 
 test("a page with other rows marks the list stale", async ({ page }) => {
   const fixture = await openList(page);
@@ -374,10 +436,10 @@ for (const { name, respond, rethrown } of [
     const requests = refreshRequests(page);
     await page.route((url) => url.pathname === "/frame", respond);
     await fixture.admin("move", { from: 1500, to: 10 });
-    await goTo(page, "row-900");
+    await showStaleRow(page, fixture, 900);
     await expect.poll(() => requests).toEqual(["/frame"]);
-    await goTo(page, "row-600");
-    await goTo(page, "row-1200");
+    await showStaleRow(page, fixture, 600);
+    await showStaleRow(page, fixture, 1200);
     expect(await seen(page)).toEqual([STALE_VERSION]);
     expect(requests).toEqual(["/frame"]);
     // Turbo throws a frame's network error for nobody to catch.
@@ -396,10 +458,10 @@ test("a refresh that brings nothing new is not asked for again", async ({ page }
     (route) => route.fulfill({ contentType: "text/html", body: outdated }),
   );
   await fixture.admin("move", { from: 1500, to: 10 });
-  await goTo(page, "row-900");
+  await showStaleRow(page, fixture, 900);
   await expect.poll(() => renders(page)).toBe(1);
-  await goTo(page, "row-600");
-  await goTo(page, "row-1200");
+  await showStaleRow(page, fixture, 600);
+  await showStaleRow(page, fixture, 1200);
   expect(await seen(page)).toEqual([STALE_VERSION]);
   expect(requests).toEqual(["/frame"]);
 });

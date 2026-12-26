@@ -46,6 +46,7 @@ export class TurboVirtualListElement extends HTMLElement {
   #pins!: PinnedRows;
   #position!: ReaderPosition;
   #refresh!: Refresh;
+  #staleList!: StaleList;
   #keys = new KeyList();
   /** Aborted by #stop; null while the element leaves its markup alone. */
   #running: AbortController | null = null;
@@ -93,9 +94,10 @@ export class TurboVirtualListElement extends HTMLElement {
    * @param options - `focus` does nothing on a row that is not focusable.
    * @returns The row, or null when it is not in the list, could not be loaded, or
    * something else came first: the reader, another call (also on another list in the
-   * same scroller), a new `src`. By then the list may already have scrolled. Null also
-   * when the list has just been found stale and the row is no longer where it was;
-   * reveal it again once the list is refreshed.
+   * same scroller), a new `src`. By then the list may already have scrolled. When the
+   * row's page shows that the list is stale, the refresh comes first, and the answer is
+   * by the new order: the row where it is now, or null when it is gone. Null too when
+   * `turbo-virtual:stale` is canceled or the refresh does not help.
    */
   reveal(key: string, options: RevealOptions = {}): Promise<HTMLElement | null> {
     if (!this.#running || !this.#keys.has(key)) return Promise.resolve(null);
@@ -214,7 +216,7 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#keys = keys;
     this.#pins = new PinnedRows(list, pin);
     this.#httpSource = src;
-    const staleList = new StaleList(this);
+    const staleList = (this.#staleList = new StaleList(this));
     const pages = (this.#pages = new RowPages({
       source: { load: (...request) => this.source!.load(...request) },
       pageSize: this.#number("page-size", 32),
@@ -233,7 +235,9 @@ export class TurboVirtualListElement extends HTMLElement {
       indexOf: (key) => this.#keys.indexOf(key),
       isPlaceholder: (row) => renderer.isPlaceholder(row),
       isLoading: () => this.#pages.loading,
+      isConfirmed: (key) => this.#pages.isConfirmed(key),
       isUnavailable: (key) => this.#pages.unavailable(key),
+      isBeingRefreshed: () => staleList.isBeingRefreshed,
       signal,
     });
     this.#refresh = new Refresh({
@@ -247,7 +251,10 @@ export class TurboVirtualListElement extends HTMLElement {
     const disconnectTurbo = connectTurbo(this, list, {
       refreshStarting: () => this.#refreshStarting(),
       refreshRows: (html) => this.#refresh.receive(html),
-      idle: () => staleList.turboIdle(pages.isStale),
+      idle: () => {
+        // A reveal may be waiting for a refresh that has not helped.
+        if (staleList.turboIdle(pages.isStale)) this.#render();
+      },
     });
     signal.addEventListener("abort", disconnectTurbo);
 
@@ -442,6 +449,7 @@ export class TurboVirtualListElement extends HTMLElement {
     const previous = this.#keys;
     this.#keys = keys;
     this.#refresh.apply(keys, previous, version);
+    this.#staleList.refreshed();
     // A morph of the host has removed it.
     this.#turnOffScrollAnchoring();
     if (!this.#virtualizer) return;

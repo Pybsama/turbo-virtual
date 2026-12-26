@@ -16,8 +16,12 @@ export interface ReaderPositionOptions {
   isPlaceholder(row: Element): boolean;
   /** Whether any rows are on their way. */
   isLoading(): boolean;
-  /** Whether a row's content cannot be had. */
+  /** Whether a row's content is held, and in line with the order of the list. */
+  isConfirmed(key: string): boolean;
+  /** Whether a row's content cannot be had, or confirmed. */
   isUnavailable(key: string): boolean;
+  /** Whether a refresh is to come that may change that. */
+  isBeingRefreshed(): boolean;
   /** Ends all listening. */
   signal: AbortSignal;
 }
@@ -263,7 +267,7 @@ export class ReaderPosition {
 
   /** Scrolls towards the pending place, or the last bit when its row is mounted. */
   #seek(virtualizer: ListVirtualizer, rows: Map<string, HTMLElement>, pending: Place): void {
-    const { indexOf, isPlaceholder, isLoading, isUnavailable } = this.#options;
+    const { indexOf, isPlaceholder, isLoading, isConfirmed, isUnavailable } = this.#options;
     const row = rows.get(pending.key);
     if (!row || isPlaceholder(row)) {
       if (this.#reveal) {
@@ -277,7 +281,8 @@ export class ReaderPosition {
     }
     const scroller = this.#scroller;
     if (this.#reveal) pending.offset = this.#reveal.offset(row, scroller.height);
-    const loading = isLoading();
+    // A reveal of a row that is not confirmed goes on, as a refresh can still move it.
+    const loading = isLoading() || (this.#reveal !== null && !isConfirmed(pending.key));
     const delta = this.#place.correction(rows, isPlaceholder, this.#scroller.top, loading);
     if (delta === 0) return;
     const before = scroller.offset;
@@ -295,11 +300,12 @@ export class ReaderPosition {
   #settleReveal(rows: Map<string, HTMLElement>): void {
     const reveal = this.#reveal;
     if (!reveal) return;
+    const { isPlaceholder, isConfirmed, isUnavailable, isBeingRefreshed } = this.#options;
     const row = rows.get(reveal.key);
-    if (row && !this.#options.isPlaceholder(row)) {
+    if (row && !isPlaceholder(row) && isConfirmed(reveal.key)) {
       this.#reveal = null;
       reveal.settle(row);
-    } else if (this.#options.isUnavailable(reveal.key)) {
+    } else if (isUnavailable(reveal.key) && !isBeingRefreshed()) {
       this.release();
     }
   }
