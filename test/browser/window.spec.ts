@@ -331,14 +331,15 @@ test("row heights are remembered", async ({ page }) => {
     .toBeLessThanOrEqual(1);
 });
 
-const mistakes: Record<string, Changes> = {
-  "malformed keys": { attributes: { keys: "{" } },
-  "duplicate keys": { attributes: { keys: '["row-1","row-1"]' } },
-  "a row without id": { dropRowId: true },
-  "no src": { attributes: { src: null } },
+const mistakes: Record<string, [Changes, error: string]> = {
+  "malformed keys": [{ attributes: { keys: "{" } }, "Keys must be a JSON array"],
+  "duplicate keys": [{ attributes: { keys: '["row-1","row-1"]' } }, "Keys must be unique"],
+  "a row without id": [{ dropRowId: true }, "Every row needs an id"],
+  "no src": [{ attributes: { src: null } }, "The src attribute is required"],
+  "no version": [{ attributes: { version: null } }, "The version attribute is required"],
 };
-for (const [name, changes] of Object.entries(mistakes)) {
-  test(`bad keys leave the server markup alone: ${name}`, async ({ page }) => {
+for (const [name, [changes, error]] of Object.entries(mistakes)) {
+  test(`mistakes leave the server markup alone: ${name}`, async ({ page }) => {
     await openList(page);
     const consoleErrors: string[] = [];
     const pageErrors: Error[] = [];
@@ -359,7 +360,7 @@ for (const [name, changes] of Object.entries(mistakes)) {
         }),
     );
     expect(consoleErrors).toHaveLength(1);
-    expect(consoleErrors[0]).toContain("turbo-virtual-list");
+    expect(consoleErrors[0]).toContain(`turbo-virtual-list: ${error}`);
     await expect(page.locator("#rows > li")).toHaveCount(32);
     await expect(page.locator("#rows > [data-index]")).toHaveCount(0);
     expect(pageErrors).toEqual([]);

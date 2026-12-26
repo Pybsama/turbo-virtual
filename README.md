@@ -81,17 +81,17 @@ When something required is missing or malformed, the element says so on the cons
 
 ## Attributes
 
-| Attribute           | Default                                   | Meaning                                                                                                                                                                        |
-| ------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `src`               | required                                  | URL that answers pages of rows. Another `src` is another list: it opens afresh, and the reader's place is not kept.                                                            |
-| `keys`              | required                                  | JSON array of the ids of all rows, in list order. Ids must be unique.                                                                                                          |
-| `version`           | none                                      | Opaque token that changes when the order or the membership of the list changes. Without it, the element can only tell from the row ids in a page that the list is out of date. |
-| `page-size`         | `32`                                      | Rows per page. Must be the server's page size.                                                                                                                                 |
-| `estimate`          | `88`                                      | Height in px assumed for a row that has not been measured.                                                                                                                     |
-| `anchor`            | `start`                                   | `start` or `end`: the edge where the list opens. A reader at that edge stays there when a refresh adds rows.                                                                   |
-| `scroller`          | the element                               | CSS selector of the ancestor that scrolls, or `window` for the page.                                                                                                           |
-| `pin`               | `:focus-within, [data-turbo-virtual-pin]` | CSS selector of rows that stay in the DOM wherever the reader scrolls. It replaces the default, so repeat `:focus-within` to keep pinning the focused row.                     |
-| `announce-position` | off                                       | Boolean. Writes the position of rows as ARIA attributes; see [Accessibility, unverified](#accessibility-unverified).                                                           |
+| Attribute           | Default                                   | Meaning                                                                                                                                                    |
+| ------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src`               | required                                  | URL that answers pages of rows. Another `src` is another list: it opens afresh, and the reader's place is not kept.                                        |
+| `keys`              | required                                  | JSON array of the ids of all rows, in list order. Ids must be unique.                                                                                      |
+| `version`           | required                                  | Opaque token that changes when the order or the membership of the list changes.                                                                            |
+| `page-size`         | `32`                                      | Rows per page. Must be the server's page size.                                                                                                             |
+| `estimate`          | `88`                                      | Height in px assumed for a row that has not been measured.                                                                                                 |
+| `anchor`            | `start`                                   | `start` or `end`: the edge where the list opens. A reader at that edge stays there when a refresh adds rows.                                               |
+| `scroller`          | the element                               | CSS selector of the ancestor that scrolls, or `window` for the page.                                                                                       |
+| `pin`               | `:focus-within, [data-turbo-virtual-pin]` | CSS selector of rows that stay in the DOM wherever the reader scrolls. It replaces the default, so repeat `:focus-within` to keep pinning the focused row. |
+| `announce-position` | off                                       | Boolean. Writes the position of rows as ARIA attributes; see [Accessibility, unverified](#accessibility-unverified).                                       |
 
 Changes to `src`, `keys`, `version` and `pin` take effect at once. New `keys` or `version` count as a refresh, also when a script sets them. Set `page-size`, `estimate`, `anchor` and `scroller` in the server's markup; the element does not watch them.
 
@@ -115,7 +115,7 @@ X-Turbo-Virtual-Version: 9f2c
 
 - `offset` is a multiple of `page-size`. Answer `page-size` rows, or fewer where the list ends.
 - Render rows as in the page, each with its `id`. Elements without an `id` are ignored.
-- `X-Turbo-Virtual-Version` must equal the `version` attribute that the same server state renders.
+- `X-Turbo-Virtual-Version` must equal the `version` attribute that the same server state renders. If a response lacks the header, only the row ids in it can tell that the list is out of date; and after a refresh that brings the same `keys` and `version`, such responses do not get a stale list reported again.
 - `version` must change when rows are added, removed or reordered. It need not change when only the content of a row does: every refresh fetches the visible rows again. It must not change on every response.
 - A status other than 2xx counts as a failure. The placeholders stay, and `turbo-virtual:error` is fired.
 

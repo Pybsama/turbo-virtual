@@ -11,8 +11,8 @@ export interface RowPagesOptions {
   source: PageSource;
   pageSize: number;
   keys: KeyList;
-  /** The version the keys belong to, if known. */
-  version: string | null;
+  /** The version the keys belong to. */
+  version: string;
   /** Called when a page has brought rows, or has failed. */
   onChange(): void;
   /**
@@ -31,7 +31,7 @@ export class RowPages {
   readonly #loader: PageLoader;
   readonly #options: RowPagesOptions;
   #keys: KeyList;
-  #version: string | null;
+  #version: string;
   #isStale = false;
   /** Whether a refresh has been applied since the keys were last found stale. */
   #isRefreshed = false;
@@ -108,7 +108,7 @@ export class RowPages {
   }
 
   /** Takes over a new order or membership, and gives up requests made for the old one. */
-  replaceKeys(keys: KeyList, version: string | null): void {
+  replaceKeys(keys: KeyList, version: string): void {
     this.#isRefreshed = true;
     // One that brings the same again may not have helped, and then nor would another.
     if (version !== this.#version || !isSame(keys.keys, this.#keys.keys)) {
@@ -185,15 +185,14 @@ export class RowPages {
   #noteFit(offset: number, version: string | null): void {
     // Without a refresh in between, it can be an answer from before the change; without
     // a version, it can be a page that the change has left alone.
-    if (!this.#isRefreshed || version === null || this.#version === null) return;
+    if (!this.#isRefreshed || version === null) return;
     this.#isStale = false;
     this.#reported.delete(offset);
   }
 
   /** What shows that a page is not from the list these keys describe, if anything. */
   #mismatch(expected: readonly string[], { rows, version }: Page): StaleDetail["reason"] | null {
-    const isKnown = version !== null && this.#version !== null;
-    if (isKnown && version !== this.#version) return "version";
+    if (version !== null && version !== this.#version) return "version";
     const keys = rows.map((row) => row.key);
     return isSame(keys, expected) ? null : "rows";
   }

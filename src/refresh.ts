@@ -69,7 +69,7 @@ export class Refresh {
   }
 
   /** Takes over the new keys, their version and the rows. The caller renders afterwards. */
-  apply(keys: KeyList, previous: KeyList, version: string | null): void {
+  apply(keys: KeyList, previous: KeyList, version: string): void {
     const { pages, pins, position } = this.#options;
     const { place = null, focus = null } = this.#before ?? {};
     pages.replaceKeys(keys, version);

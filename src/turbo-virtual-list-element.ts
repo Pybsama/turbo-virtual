@@ -303,12 +303,14 @@ export class TurboVirtualListElement extends HTMLElement {
   }
 
   /** The attributes that can change without starting over. */
-  #readAttributes(): { keys: KeyList; version: string | null; pin: string } {
+  #readAttributes(): { keys: KeyList; version: string; pin: string } {
     const keys = KeyList.parse(this.getAttribute("keys"));
+    const version = this.getAttribute("version");
+    if (!version) throw new TypeError("The version attribute is required");
     const pin = this.getAttribute("pin") ?? DEFAULT_PIN;
     // Throws when it is not a selector.
     this.matches(pin);
-    return { keys, version: this.getAttribute("version"), pin };
+    return { keys, version, pin };
   }
 
   /** Answers null, and says why on the console, when `read` throws. */
@@ -403,7 +405,7 @@ export class TurboVirtualListElement extends HTMLElement {
   }
 
   /** Takes over the server's rows. The caller renders. */
-  #applyRefresh({ keys, version }: { keys: KeyList; version: string | null }): void {
+  #applyRefresh({ keys, version }: { keys: KeyList; version: string }): void {
     this.#position.catchUp();
     const previous = this.#keys;
     this.#keys = keys;

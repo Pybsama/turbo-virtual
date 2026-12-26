@@ -6,14 +6,14 @@ import { RowPages } from "./row-pages.ts";
 const PAGE_SIZE = 2;
 
 /** Pages of a list with keys a, b, c, d and version 1, whose source answers `answer`. */
-function setup(version: string | null = "1") {
+function setup() {
   const answer = vi.fn<(offset: number) => Promise<Page>>();
   const onStale = vi.fn();
   const pages = new RowPages({
     source: { load: answer },
     pageSize: PAGE_SIZE,
     keys: new KeyList(["a", "b", "c", "d"]),
-    version,
+    version: "1",
     onChange: vi.fn(),
     onStale,
     onError: vi.fn(),
@@ -29,7 +29,7 @@ function setup(version: string | null = "1") {
   };
   /** Applies a refresh that brings the same keys and version again. */
   const refreshUnchanged = () => {
-    pages.replaceKeys(new KeyList(["a", "b", "c", "d"]), version);
+    pages.replaceKeys(new KeyList(["a", "b", "c", "d"]), "1");
     pages.markStale();
   };
   return { pages, answer, onStale, load, refreshUnchanged };
@@ -55,12 +55,6 @@ describe("RowPages", () => {
     const { load, onStale } = setup();
     await load(0, answer);
     expect(onStale.mock.calls).toEqual(reasons);
-  });
-
-  test("does not compare versions when its own is unknown", async () => {
-    const { load, onStale } = setup(null);
-    await load(0, page("ab", "2"));
-    expect(onStale).not.toHaveBeenCalled();
   });
 
   test("reports a stale list once, until it has other keys or another version", async () => {
