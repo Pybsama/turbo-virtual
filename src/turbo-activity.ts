@@ -27,8 +27,11 @@ export function pageTurbo(): TurboGlobal | undefined {
  * without an event, but its signal says so.
  */
 class TurboActivity {
-  /** The page visit under way, with the signal of its request if it makes one. */
-  #visit: { signal: AbortSignal | null } | null = null;
+  /**
+   * The page visit under way, with the signal of its request if it makes one, and whether
+   * Turbo has left it to the browser.
+   */
+  #visit: { signal: AbortSignal | null; isReload?: boolean } | null = null;
   /** Of the request that the next `turbo:visit` is about. */
   #visitSignal: AbortSignal | null = null;
   /**
@@ -94,7 +97,10 @@ class TurboActivity {
       afterDispatch(() => event.defaultPrevented && end());
     });
     // The page is about to go, unless what the browser loads is a download.
-    on("turbo:reload", () => endLater(this.#visitEnd(), LOAD_PATIENCE));
+    on("turbo:reload", () => {
+      this.#visit = { signal: null, isReload: true };
+      endLater(this.#visitEnd(), LOAD_PATIENCE);
+    });
     on("turbo:frame-missing", ({ target, detail }) => {
       this.#frameEnd(target)();
       this.#answerRendered(detail.response);
@@ -116,7 +122,10 @@ class TurboActivity {
       // It has its response, and nothing tells when it is canceled.
       else endLater(this.#visitEnd());
     });
-    on("turbo:load", () => this.#visitEnd()());
+    on("turbo:load", () => {
+      // Turbo says so too of a page with other assets, which the browser has yet to load.
+      if (!this.#visit?.isReload) this.#visitEnd()();
+    });
 
     // For a form that was gone before its request, as after a confirmation.
     on("turbo:submit-start", ({ detail: { formSubmission } }) => {

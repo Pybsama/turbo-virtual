@@ -821,6 +821,26 @@ test("a refresh does not keep the reader from a page that Turbo cannot fetch", a
   errors.length = 0;
 });
 
+test("a refresh does not get in the way of a page with other assets", async ({ page }) => {
+  const fixture = await openList(page);
+  await page.evaluate(() => {
+    const asset = document.createElement("meta");
+    asset.name = "asset";
+    asset.dataset["turboTrack"] = "reload";
+    document.head.append(asset);
+  });
+  await watch(page);
+  const requests = refreshRequests(page);
+  const { held, release } = await holdNext(page, "/other");
+  await page.evaluate(() => window.Turbo.visit("/other"));
+  await held;
+  await goStale(page, fixture);
+  // Turbo says that it has loaded the page, and then has the browser load it.
+  release();
+  await expect(page.getByRole("link", { name: "Back to the list" })).toBeVisible();
+  expect(requests).toEqual(["/other", "/other"]);
+});
+
 test("a reveal does not wait for a busy Turbo without end", async ({ page }) => {
   await page.clock.install();
   const fixture = await openList(page);
