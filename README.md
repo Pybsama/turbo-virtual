@@ -214,7 +214,7 @@ list.addEventListener("turbo-virtual:stale", (event) => {
 ## Known limits
 
 - Turbo 8 with `Turbo.morphElements` is required. Without that function, an update of a row in the DOM replaces the row's contents and ignores changes to the attributes of the row element itself.
-- Turbo Streams that target the list or its rows are not supported yet. At the next render, a row that a stream appended is removed, one that it removed is back, and one that it replaced is morphed back to the HTML the element holds, unless the row is pinned. A change inside a row that stays, as by `update`, lasts at most until the row leaves the DOM.
+- Turbo Streams that target the list or its rows are not supported yet. At the next render, a row that a stream appended is removed, one that it removed is back, and one that it replaced is morphed back to the HTML the element holds, unless the row is pinned. A change to a row that stays, as by `update` or by `replace` with `method="morph"`, lasts at most until the row leaves the DOM.
 - CSS `gap` on the list is not supported, as the element does not count it in the height of the list. Use padding inside the rows.
 - `anchor="end"` works only when the element is its own scroller. With `scroller` set, it logs an error and behaves as `anchor="start"`.
 - A pinned row, which by default is one with focus inside it or with `data-turbo-virtual-pin`, is not updated by a refresh until it is no longer pinned.
