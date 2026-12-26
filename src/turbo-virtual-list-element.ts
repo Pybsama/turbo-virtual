@@ -4,7 +4,7 @@ import { PinnedRows } from "./focus.ts";
 import { HttpPageSource } from "./http-page-source.ts";
 import { KeyList } from "./key-list.ts";
 import { observeLayout } from "./observe-layout.ts";
-import type { PageSource } from "./page-loader.ts";
+import type { Page, PageSource } from "./page-loader.ts";
 import type { Place } from "./place.ts";
 import { ReaderPosition } from "./reader-position.ts";
 import { Refresh } from "./refresh.ts";
@@ -221,7 +221,7 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#httpSource = src;
     const staleList = (this.#staleList = new StaleList(this));
     const pages = (this.#pages = new RowPages({
-      source: { load: (...request) => this.source!.load(...request) },
+      source: { load: (...request) => this.#loadPage(...request) },
       pageSize: this.#number("page-size", 32),
       keys,
       version,
@@ -283,6 +283,15 @@ export class TurboVirtualListElement extends HTMLElement {
     );
   }
 
+  async #loadPage(...request: Parameters<PageSource["load"]>): Promise<Page> {
+    const page = await this.source!.load(...request);
+    // From here on every row is taken to be one.
+    for (const { key, html } of page.rows) {
+      if (!parseRow(html)) throw new TypeError(`Row "${key}" has no element`);
+    }
+    return page;
+  }
+
   #stop(): void {
     if (!this.#running) return;
     this.#running.abort();
@@ -297,7 +306,7 @@ export class TurboVirtualListElement extends HTMLElement {
     // A reader who has not come to the list yet, or has just begun it, is not moved.
     this.#returnsToStart ||= !this.#position.isAtEdge;
     this.#renderer.clear();
-    this.#list.replaceChildren(...this.#refresh.rows.map(parseRow));
+    this.#list.replaceChildren(...this.#refresh.rows.map((html) => parseRow(html)!));
     this.#src = null;
   }
 

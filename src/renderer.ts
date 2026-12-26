@@ -193,7 +193,7 @@ export class Renderer {
   }
 
   #build(html: string): HTMLElement {
-    const row = parseRow(html);
+    const row = parseRow(html)!;
     this.#html.set(row, html);
     this.#rowTag = row.localName;
     return row;
@@ -214,7 +214,7 @@ export class Renderer {
     const current = this.#html.get(row) ?? row.outerHTML;
     this.#html.set(row, html);
     if (current === html) return;
-    const next = parseRow(html);
+    const next = parseRow(html)!;
     const Turbo = pageTurbo();
     if (Turbo?.morphElements) Turbo.morphElements(row, next);
     else row.replaceChildren(...next.childNodes);
@@ -227,11 +227,11 @@ export class Renderer {
   }
 }
 
-/** Builds a row from its HTML. */
-export function parseRow(html: string): HTMLElement {
+/** Builds a row from its HTML. Answers null when there is no element in it. */
+export function parseRow(html: string): HTMLElement | null {
   const template = document.createElement("template");
   template.innerHTML = html;
-  return template.content.firstElementChild as HTMLElement;
+  return template.content.firstElementChild as HTMLElement | null;
 }
 
 function setMarginTop(row: HTMLElement, margin: number): void {

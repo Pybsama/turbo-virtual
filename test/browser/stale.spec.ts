@@ -780,6 +780,40 @@ test("a failed page reports an error and can be retried", async ({ page }) => {
   expect(await seen(page)).toHaveLength(1);
 });
 
+for (const html of ["", "text only"]) {
+  test(`a page with a row that is no element has failed: "${html}"`, async ({ page }) => {
+    const fixture = await openList(page);
+    await watch(page);
+    const reveal = () =>
+      fixture.list.evaluate(
+        async (host: TurboVirtualListElement) => (await host.reveal("row-912"))?.id ?? null,
+      );
+    // Has the rows in view fetched again.
+    await fixture.list.evaluate((host: TurboVirtualListElement, html) => {
+      const original = host.source!;
+      let isBroken = true;
+      host.source = {
+        async load(...request) {
+          const page = await original.load(...request);
+          if (isBroken) page.rows[3]!.html = html;
+          isBroken = false;
+          return page;
+        },
+      };
+    }, html);
+    await expect
+      .poll(() => seen(page))
+      .toEqual([{ type: "turbo-virtual:error", offset: 0, error: 'Row "row-4" has no element' }]);
+    expect(await reveal()).toBe("row-912");
+
+    await fixture.admin("bump", { id: "row-4" });
+    await fixture.list.evaluate((host: TurboVirtualListElement) => host.retry());
+    await goTo(page, "row-4");
+    await expect(text(fixture, "row-4")).toHaveText("cards row-4 rev 1");
+    expect(await seen(page)).toHaveLength(1);
+  });
+}
+
 test("a response from before a refresh is discarded", async ({ page }) => {
   const fixture = await openList(page);
   const { admin, heldRequests, list, refresh } = fixture;
