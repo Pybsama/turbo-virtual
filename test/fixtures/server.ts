@@ -32,6 +32,8 @@ interface List {
   holding: boolean;
   held: Array<() => void>;
   failures: number;
+  /** Height of a banner above the list, in px; 0 for none. */
+  banner: number;
 }
 
 const lists = new Map<string, List>();
@@ -49,6 +51,7 @@ function createList(kind: Kind, count = KINDS[kind].count, prefix = ""): List {
     holding: false,
     held: [],
     failures: 0,
+    banner: 0,
   };
 }
 
@@ -191,14 +194,17 @@ function frameHtml(options: PageOptions, n: 1 | 2, content: string): string {
 function sectionHtml(options: PageOptions, n: 1 | 2): string {
   const host = hostHtml(options, n);
   const framed = options.mode === "page" ? host : frameHtml(options, n, host);
-  if (options.scroller === "self") return framed;
-
   const suffix = n === 1 ? "" : `-${n}`;
+  const { banner: height } = listFor(options.session, options.kind);
+  const banner =
+    n === 1 && height ? `<div id="banner" style="height:${height}px">banner</div>` : "";
+  if (options.scroller === "self") return banner + framed;
+
   const footer = footerHtml(options.footer, suffix);
   // Outside the frame, so a frame reload leaves the scroller alone.
   return options.scroller === "outer"
-    ? `<div id="scroller${suffix}" class="scroller">${framed}${footer}</div>`
-    : `${framed}${footer}`;
+    ? `<div id="scroller${suffix}" class="scroller">${banner}${framed}${footer}</div>`
+    : `${banner}${framed}${footer}`;
 }
 
 function documentHtml(title: string, head: string, body: string): string {
@@ -337,6 +343,9 @@ function admin(params: URLSearchParams): AdminReply {
       break;
     case "fail":
       list.failures = number("count");
+      break;
+    case "banner":
+      list.banner = number("height");
       break;
     case "filter":
       list.q = params.get("q") ?? "";

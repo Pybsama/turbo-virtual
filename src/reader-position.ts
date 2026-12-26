@@ -36,6 +36,8 @@ export class ReaderPosition {
   #reveal: Reveal | null = null;
   /** Where the scroller was when we last scrolled, rendered or noticed a scroll. */
   #settledAt = 0;
+  /** Where the scroller was when the place was last recorded. */
+  #recordedAt = 0;
   /** Whether virtual-core has scrolled while hidden, which a scroller ignores. */
   #scrollOwed = false;
   /** Tells virtual-core where the scroller is, ahead of the scroll event. */
@@ -68,6 +70,8 @@ export class ReaderPosition {
     if (!virtualizer || this.isHidden) return pending ?? (lastAtEdge ? null : last);
     if (pending && !this.#hasMoved()) return pending;
     if (this.isAtEdge) return null;
+    // A morph that has changed what is above the list has moved the rows already.
+    if (Math.abs(this.#scroller.offset - this.#recordedAt) <= 1) return last;
     return readPlace(this.#options.list, this.#scroller.top);
   }
 
@@ -126,7 +130,7 @@ export class ReaderPosition {
       () => {
         if (this.isHidden) return;
         this.#noticeScroll(virtualizer);
-        this.#place.last = readPlace(this.#options.list, this.#scroller.top);
+        this.#record();
       },
       { passive: true, signal: this.#options.signal },
     );
@@ -210,7 +214,7 @@ export class ReaderPosition {
       virtualizer.scrollToOffset(this.endOffset(virtualizer));
     }
     this.#settledAt = this.#scroller.offset;
-    place.last = readPlace(this.#options.list, this.#scroller.top);
+    this.#record();
     place.lastAtEdge = this.#isAtEdge(virtualizer);
     this.#settleReveal(rows);
   }
@@ -220,6 +224,11 @@ export class ReaderPosition {
     const { offset } = this.#scroller;
     if (!this.#options.opensAtEnd()) return offset <= virtualizer.options.scrollMargin + 1;
     return Math.abs(offset - this.endOffset(virtualizer)) <= 1;
+  }
+
+  #record(): void {
+    this.#place.last = readPlace(this.#options.list, this.#scroller.top);
+    this.#recordedAt = this.#scroller.offset;
   }
 
   /** Whether someone else has scrolled since this was last noted. */

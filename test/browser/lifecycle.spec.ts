@@ -233,4 +233,27 @@ for (const scroller of ["outer", "window"] as const) {
     await expectPlace(page, "row-1", 0);
     await expectRealRows(page);
   });
+
+  for (const [change, from, to] of [
+    ["appears", 0, 200],
+    ["grows", 100, 300],
+    ["goes", 200, 0],
+  ] as const) {
+    test(`keeps place when a banner above it ${change}, scroller=${scroller}`, async ({ page }) => {
+      const fixture = await openList(page, { scroller, footer: 300 });
+      const { admin, refresh } = fixture;
+      if (from) {
+        await admin("banner", { height: from });
+        await refresh();
+        await expect(page.locator("#banner")).toHaveCSS("height", `${from}px`);
+      }
+      await goTo(page, "row-264", 30);
+      await admin("banner", { height: to });
+      await admin("move", { from: 1500, to: 10 });
+      await refreshRows(page, fixture);
+      await expect(page.locator("#banner")).toHaveCount(to ? 1 : 0);
+      await expect(fixture.row("row-265")).toHaveAttribute("data-index", "265");
+      await expectPlace(page, "row-264", 30);
+    });
+  }
 }
