@@ -20,11 +20,19 @@ function setup(version: string | null = "1") {
   });
   /** Has the page at `offset` loaded with this answer. */
   const load = async (offset: number, page: Page) => {
+    // Fresh rows would not be requested.
+    pages.markStale();
     answer.mockResolvedValueOnce(page);
     pages.want([offset]);
+    expect(pages.loading).toBe(true);
     await vi.waitFor(() => expect(pages.loading).toBe(false));
   };
-  return { pages, answer, onStale, load };
+  /** Applies a refresh that brings the same keys and version again. */
+  const refreshUnchanged = () => {
+    pages.replaceKeys(new KeyList(["a", "b", "c", "d"]), version);
+    pages.markStale();
+  };
+  return { pages, answer, onStale, load, refreshUnchanged };
 }
 
 const page = (keys: string, version: string | null = "1"): Page => ({
@@ -73,6 +81,50 @@ describe("RowPages", () => {
     pages.markStale();
     await load(0, page("ab", "2"));
     expect(onStale).toHaveBeenCalledTimes(3);
+  });
+
+  test("reports a change again after one that was undone", async () => {
+    const { load, onStale, refreshUnchanged } = setup();
+    await load(0, page("ab", "2"));
+    // The change was undone before the refresh was served.
+    refreshUnchanged();
+    await load(0, page("ab"));
+    await load(2, page("cd", "3"));
+    expect(onStale).toHaveBeenCalledTimes(2);
+    refreshUnchanged();
+    await load(0, page("ab"));
+    // The first change once more, seen in the same page as before.
+    await load(2, page("cd"));
+    refreshUnchanged();
+    await load(0, page("ab", "2"));
+    expect(onStale).toHaveBeenCalledTimes(3);
+  });
+
+  test("does not take a page from before the refresh for a sign that all is well", async () => {
+    const { load, onStale } = setup();
+    await load(0, page("ab", "2"));
+    await load(2, page("cd"));
+    await load(2, page("cd", "2"));
+    expect(onStale).toHaveBeenCalledTimes(1);
+  });
+
+  test("does not take a page without a version for a sign that all is well", async () => {
+    const { load, onStale, refreshUnchanged } = setup();
+    await load(0, page("bc", null));
+    refreshUnchanged();
+    await load(2, page("cd", null));
+    await load(2, page("da", null));
+    expect(onStale).toHaveBeenCalledTimes(1);
+  });
+
+  test("reports a page that never fits once, although others do", async () => {
+    const { load, onStale, refreshUnchanged } = setup();
+    for (let refresh = 0; refresh < 5; refresh++) {
+      await load(0, page("ab"));
+      await load(2, page("c"));
+      refreshUnchanged();
+    }
+    expect(onStale).toHaveBeenCalledTimes(1);
   });
 
   test("keeps the rows it knows of a page that does not fit", async () => {

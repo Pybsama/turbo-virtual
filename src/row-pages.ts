@@ -15,7 +15,10 @@ export interface RowPagesOptions {
   version: string | null;
   /** Called when a page has brought rows, or has failed. */
   onChange(): void;
-  /** Called when a page does not fit the keys; not again until these have been replaced by others. */
+  /**
+   * Called when a page does not fit the keys. Not again until a refresh has brought other
+   * keys or another version, or pages fit again after it.
+   */
   onStale(reason: StaleDetail["reason"]): void;
   /** Called when a page has failed. */
   onError(offset: number, error: unknown): void;
@@ -29,8 +32,12 @@ export class RowPages {
   readonly #options: RowPagesOptions;
   #keys: KeyList;
   #version: string | null;
-  /** Whether a page has shown the keys to be out of date. */
+  /** Whether a page has shown the keys to be out of date, and nothing has shown otherwise since. */
   #isStale = false;
+  /** Whether a refresh has been applied since then. */
+  #isRefreshed = false;
+  /** Pages reported not to fit these keys, by offset, with the version they had. */
+  readonly #reported = new Map<number, string | null>();
   /** Rows their own page did not bring; asking for it again would loop. */
   readonly #missing = new Set<string>();
 
@@ -98,8 +105,12 @@ export class RowPages {
 
   /** Takes over a new order or membership, and gives up requests made for the old one. */
   replaceKeys(keys: KeyList, version: string | null): void {
-    // A refresh that brings the same again has not helped, and nor would another.
-    if (version !== this.#version || !isSame(keys.keys, this.#keys.keys)) this.#isStale = false;
+    this.#isRefreshed = true;
+    // One that brings the same again may not have helped, and then nor would another.
+    if (version !== this.#version || !isSame(keys.keys, this.#keys.keys)) {
+      this.#isStale = false;
+      this.#reported.clear();
+    }
     this.#keys = keys;
     this.#version = version;
     this.#cache.dropAllExcept((key) => keys.has(key));
@@ -152,9 +163,27 @@ export class RowPages {
     this.#options.onChange();
 
     const reason = this.#mismatch(expected, page);
-    if (!reason || this.#isStale) return;
+    if (reason) this.#reportStale(reason, offset, page.version);
+    else this.#noteFit(offset, page.version);
+  }
+
+  #reportStale(reason: StaleDetail["reason"], offset: number, version: string | null): void {
+    if (this.#isStale) return;
+    // A page that never fits would ask for refreshes without end, beside one that does.
+    if (this.#reported.has(offset) && this.#reported.get(offset) === version) return;
     this.#isStale = true;
+    this.#isRefreshed = false;
+    this.#reported.set(offset, version);
     this.#options.onStale(reason);
+  }
+
+  /** Takes a page that fits for a sign that the list is up to date, if it can be one. */
+  #noteFit(offset: number, version: string | null): void {
+    // Without a refresh in between, it can be an answer from before the change; without
+    // a version, it can be a page that the change has left alone.
+    if (!this.#isRefreshed || version === null || this.#version === null) return;
+    this.#isStale = false;
+    this.#reported.delete(offset);
   }
 
   /** What shows that a page is not from the list these keys describe, if anything. */
