@@ -125,6 +125,37 @@ describe("PageLoader", () => {
     expect(loader.failedAt(32)).toBe(false);
   });
 
+  test("an old rejection does not disturb its replacement in flight", async () => {
+    const { loader, request, onPage, onError } = setup();
+    loader.want([0]);
+    loader.supersede(0);
+    loader.want([0]);
+    request(0).reject(new Error("late"));
+    await settled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(loader.failedAt(0)).toBe(false);
+    expect(loader.pending).toBe(1);
+    const current = page("new");
+    request(1).resolve(current);
+    await settled();
+    expect(onPage).toHaveBeenCalledExactlyOnceWith(0, current);
+  });
+
+  test("an old response settling after its replacement is discarded", async () => {
+    const { loader, request, onPage, onError } = setup();
+    loader.want([0]);
+    loader.supersede(0);
+    loader.want([0]);
+    const current = page("new");
+    request(1).resolve(current);
+    await settled();
+    request(0).resolve(page("old"));
+    await settled();
+    expect(onPage).toHaveBeenCalledExactlyOnceWith(0, current);
+    expect(onError).not.toHaveBeenCalled();
+    expect(loader.pending).toBe(0);
+  });
+
   test("superseding an offset that is not in flight does nothing", () => {
     const { loader, request } = setup();
     loader.want([0]);
