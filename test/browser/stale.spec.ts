@@ -21,7 +21,7 @@ declare global {
     canceled: number;
     /** Whether each form submission that has ended was a success. */
     submitted: boolean[];
-    /** Confirms a form. */
+    /** Confirms a form, or sends what answers it. */
     answer(): void;
     /** Elements that a refresh has to keep. */
     kept: Element[];
@@ -400,6 +400,73 @@ for (const answer of ["a stream", "its frame", "nothing"] as const) {
     expect(requests).toEqual(["/"]);
   });
 }
+
+test("a list in a frame waits for a form submission", async ({ page }) => {
+  const fixture = await openList(page, { mode: "frame" });
+  await watch(page);
+  const requests = refreshRequests(page);
+  const { held, release } = await holdNext(page, "/submit");
+  await submitForm(page, "/submit", { framed: true });
+  await held;
+  const version = await goStale(page, fixture);
+  expect(requests).toEqual([]);
+  release();
+  await expect(fixture.list).toHaveAttribute("version", version);
+  expect(requests).toEqual(["/frame"]);
+});
+
+test("a refresh waits for the answer to a form, whatever else happens", async ({ page }) => {
+  const fixture = await openList(page);
+  await watch(page);
+  const requests = refreshRequests(page);
+  // The body stays open until then, so that the answer is not rendered.
+  await page.evaluate(() => {
+    document.addEventListener(
+      "turbo:before-fetch-request",
+      ({ detail }) => {
+        const body = new ReadableStream({
+          start(controller) {
+            window.answer = () => {
+              controller.enqueue(
+                new TextEncoder().encode(`<turbo-frame id="side">Saved</turbo-frame>`),
+              );
+              controller.close();
+            };
+          },
+        });
+        const response = new Response(body, { headers: { "Content-Type": "text/html" } });
+        Object.assign(detail, { fetchRequest: { response: Promise.resolve(response) } });
+      },
+      { once: true },
+    );
+  });
+  await submitForm(page, "/submit", { framed: true });
+  await expect.poll(() => page.evaluate(() => window.submitted)).toEqual([true]);
+  const version = await goStale(page, fixture);
+  await page.route(
+    (url) => url.pathname === "/another",
+    (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `<turbo-frame id="another">Loaded</turbo-frame>`,
+      }),
+  );
+  await page.evaluate(() => {
+    const dialog = document.createElement("dialog");
+    dialog.innerHTML = `<form method="dialog"></form>`;
+    const frame = document.createElement("turbo-frame");
+    frame.id = "another";
+    frame.src = "/another";
+    document.body.append(dialog, frame);
+    dialog.showModal();
+    dialog.querySelector("form")!.requestSubmit();
+  });
+  await expect.poll(() => renders(page)).toBe(1);
+  expect(requests).toEqual([]);
+  await page.evaluate(() => window.answer());
+  await expect(fixture.list).toHaveAttribute("version", version);
+  expect(requests).toEqual(["/"]);
+});
 
 test("a refresh waits for an answer that has yet to be confirmed", async ({ page }) => {
   const fixture = await openList(page);

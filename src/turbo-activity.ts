@@ -33,8 +33,8 @@ class TurboActivity {
   #visitSignal: AbortSignal | null = null;
   /** The requests of the form submissions under way. */
   readonly #submissions = new Set<AbortSignal>();
-  /** Whether a form has been answered with HTML that is yet to be rendered. */
-  #isAnswered = false;
+  /** HTML that forms have been answered with and that is yet to be rendered. */
+  readonly #answers = new Set<Response>();
   /** The submission that the reader has been asked to confirm. */
   #unconfirmed: SubmitEvent | null = null;
   /** The request under way for each frame that is loading. */
@@ -74,22 +74,22 @@ class TurboActivity {
     });
     // The page is about to go, unless what the browser loads is a download.
     on("turbo:reload", () => endLater(this.#visitEnd(), LOAD_PATIENCE));
-    on("turbo:frame-missing", ({ target }) => {
+    on("turbo:frame-missing", ({ target, detail }) => {
       this.#frameEnd(target)();
-      this.#answerRendered();
+      this.#answerRendered(detail.response);
     });
-    on("turbo:frame-load", () => this.#answerRendered());
-    on("turbo:render", () => this.#answerRendered());
+    on("turbo:frame-render", ({ detail }) => this.#answerRendered(detail.fetchResponse.response));
+    on("turbo:render", () => this.#answersDropped());
 
     on("turbo:before-visit", (event) => {
-      afterDispatch(() => event.defaultPrevented && this.#answerRendered());
+      afterDispatch(() => event.defaultPrevented && this.#answersDropped());
     });
     on("turbo:visit", () => {
       const signal = this.#visitSignal;
       this.#visit = { signal };
       this.#visitSignal = null;
       // It takes the place of whatever the page was doing.
-      this.#isAnswered = false;
+      this.#answers.clear();
       this.#unconfirmed = null;
       if (signal) signal.addEventListener("abort", this.#visitEnd());
       // It has its response, and nothing tells when it is canceled.
@@ -120,7 +120,7 @@ class TurboActivity {
       if (!persisted) return;
       this.#visit = null;
       this.#submissions.clear();
-      this.#isAnswered = false;
+      this.#answers.clear();
       this.#unconfirmed = null;
       this.#frames.clear();
       this.#changed();
@@ -154,7 +154,7 @@ class TurboActivity {
   }
 
   get #isSubmitting(): boolean {
-    return this.#submissions.size > 0 || this.#isAnswered;
+    return this.#submissions.size > 0 || this.#answers.size > 0;
   }
 
   #changed(): void {
@@ -173,8 +173,6 @@ class TurboActivity {
 
   #submitted(event: SubmitEvent): void {
     const { submitter, target } = event;
-    // Turbo drops an answer that it has yet to render.
-    this.#isAnswered = false;
     const asks = [submitter, target as Element].some((element) =>
       element?.hasAttribute("data-turbo-confirm"),
     );
@@ -205,14 +203,19 @@ class TurboActivity {
   }
 
   #answered(response: FetchResponse): void {
-    this.#isAnswered = true;
-    const rendered = () => this.#answerRendered();
+    this.#answers.add(response.response);
+    const rendered = () => this.#answerRendered(response.response);
     // Turbo ignores an empty answer, and gives up on one that breaks off.
     response.responseHTML.then((html) => (html ? endLater(rendered) : rendered()), rendered);
   }
 
-  #answerRendered(): void {
-    this.#isAnswered = false;
+  #answerRendered(answer: Response): void {
+    if (this.#answers.delete(answer)) this.#changed();
+  }
+
+  /** The page itself has been rendered, or will not be; that does not say for which answer. */
+  #answersDropped(): void {
+    this.#answers.clear();
     this.#changed();
   }
 
