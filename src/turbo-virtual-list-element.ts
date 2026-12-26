@@ -516,7 +516,7 @@ export class TurboVirtualListElement extends HTMLElement {
     virtualizer.measureElement(null);
     for (const row of rows.values()) {
       if (this.#renderer.isPlaceholder(row)) continue;
-      virtualizer.measureElement(row);
+      if (this.#heights.isMeasuredBy(() => virtualizer.measureElement(row), row)) continue;
       // While scrolling, that leaves the height for later. In normal flow it counts
       // already, and a place corrected against the DOM would be corrected again.
       const height = this.#heights.measure(row, virtualizer);

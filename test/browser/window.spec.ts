@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-element.ts";
 import {
   expectPlace,
   mountedKeys,
@@ -316,6 +317,29 @@ test("row heights are remembered", async ({ page }) => {
       return after?.key === before.key ? Math.abs(after.offset - before.offset) : after;
     })
     .toBeLessThanOrEqual(1);
+});
+
+test("a render measures each row once", async ({ page }) => {
+  // Not scrolled, as virtual-core leaves measuring for later then.
+  const { list, row } = await openList(page);
+  await expect(row("row-1")).toHaveAttribute("data-index", "0");
+  const measured = await list.evaluate((host: TurboVirtualListElement) => {
+    const { get } = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight")!;
+    const reads = new Map<Element, number>();
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.matches("#rows > *")) reads.set(this, (reads.get(this) ?? 0) + 1);
+        return get!.call(this) as number;
+      },
+    });
+    // Renders at once.
+    host.retry();
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get });
+    const mounted = host.querySelectorAll("#rows > *").length;
+    return { missed: mounted - reads.size, most: Math.max(...reads.values()) };
+  });
+  expect(measured).toEqual({ missed: 0, most: 1 });
 });
 
 const mistakes: Record<string, [Changes, error: string]> = {

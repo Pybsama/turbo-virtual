@@ -5,7 +5,9 @@ import type { ListVirtualizer } from "./scroller.ts";
 export class RowHeights {
   /** The height each row had when it was last laid out. */
   readonly #heights = new WeakMap<Element, number>();
-  /** Whether the row measured last had not been before. */
+  /** The row measured last. */
+  #last: Element | null = null;
+  /** Whether that row had not been measured before. */
   #isFirst = false;
 
   /**
@@ -14,6 +16,7 @@ export class RowHeights {
    */
   measure(row: HTMLElement, virtualizer: ListVirtualizer): number {
     const known = this.#heights.get(row);
+    this.#last = row;
     this.#isFirst = known === undefined;
     // In a hidden list every row measures 0, which would lose the reader's place. A
     // row hidden by itself really has no height.
@@ -26,6 +29,13 @@ export class RowHeights {
     const height = Math.abs(exact - rounded) < 1 ? exact : rounded;
     this.#heights.set(row, height);
     return height;
+  }
+
+  /** Whether `action` has measured `row`. */
+  isMeasuredBy(action: () => void, row: HTMLElement): boolean {
+    this.#last = null;
+    action();
+    return this.#last === row;
   }
 
   /**
