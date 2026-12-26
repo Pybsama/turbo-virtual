@@ -162,14 +162,17 @@ const row = await list.reveal("card_31", { align: "center", focus: true });
 - `version` is what the list's `version` attribute is for the same server state. A page with another version counts as stale. With `null`, as for a response without the header, only the rows are compared.
 - `rows` are in list order. A page with fewer rows than `limit` counts as stale, unless the list ends there.
 
+A source of your own stays in place when `src` changes: the list opens afresh, and asks the same source for its rows. Have the source read `src` if that says which rows to load, as below.
+
 `src` is still required. The default source is an `HttpPageSource`, which the package exports so that yours can wrap it:
 
 ```js
 import { HttpPageSource } from "turbo-virtual";
 
-const http = new HttpPageSource("/inbox/rows");
 list.source = {
   async load(offset, limit, signal) {
+    // Read each time, as a refresh can change it.
+    const http = new HttpPageSource(list.getAttribute("src"));
     const page = await http.load(offset, limit, signal);
     console.log(`${page.rows.length} rows from ${offset}`);
     return page;

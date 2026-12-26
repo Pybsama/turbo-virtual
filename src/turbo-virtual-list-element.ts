@@ -65,7 +65,10 @@ export class TurboVirtualListElement extends HTMLElement {
   #returnsToStart = false;
   #hasWarnedOfInline = false;
 
-  /** Replace the page source. Defaults to {@link HttpPageSource} on `src`. */
+  /**
+   * Where pages come from: an {@link HttpPageSource} on `src`, unless set. One that is set
+   * stays when `src` changes, so it has to read `src` itself if its rows depend on that.
+   */
   get source(): PageSource | null {
     return this.#customSource ?? this.#httpSource;
   }

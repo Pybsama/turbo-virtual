@@ -103,6 +103,38 @@ for (const mode of ["page", "frame"] as const) {
   });
 }
 
+test("a page source of the application's stays when src changes", async ({ page }) => {
+  const { admin, list, refresh } = await openList(page);
+  const source = await list.evaluateHandle(async (host: TurboVirtualListElement) => {
+    const bundle = "/turbo-virtual.js";
+    const { HttpPageSource } = (await import(bundle)) as typeof import("../../src/index.ts");
+    const loaded: string[] = [];
+    host.source = {
+      load(...request) {
+        const src = host.getAttribute("src")!;
+        loaded.push(src);
+        return new HttpPageSource(src).load(...request);
+      },
+    };
+    return { own: host.source, loaded };
+  });
+  await goTo(page, "row-900");
+  await admin("filter", { q: "1" });
+  await refresh();
+  await expectPlace(page, "row-1", 0);
+  await source.evaluate(({ loaded }) => loaded.splice(0));
+  await goTo(page, "row-1900");
+  await expectRealRows(page);
+
+  const src = await list.getAttribute("src");
+  expect(src).toContain("q=1");
+  const loaded = await source.evaluate(({ loaded }) => loaded);
+  expect(new Set(loaded)).toEqual(new Set([src]));
+  expect(
+    await list.evaluate((host: TurboVirtualListElement, { own }) => host.source === own, source),
+  ).toBe(true);
+});
+
 test("a changed src opens a thread at its end", async ({ page }) => {
   const { admin, refresh, row } = await openList(page, { kind: "thread" });
   await goTo(page, "row-100", 30);
