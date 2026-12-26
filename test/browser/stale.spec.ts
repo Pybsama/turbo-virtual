@@ -15,6 +15,10 @@ declare global {
     seen: Seen[];
     /** How often Turbo has rendered the page or a frame. */
     renders: number;
+    /** How often Turbo has finished loading a page. */
+    loads: number;
+    /** Whether each form submission that has ended was a success. */
+    submitted: boolean[];
     /** Elements that a refresh has to keep. */
     kept: Element[];
   }
@@ -41,6 +45,12 @@ const watch = (page: Page) =>
   page.evaluate(() => {
     window.seen = [];
     window.renders = 0;
+    window.loads = 0;
+    window.submitted = [];
+    document.addEventListener("turbo:load", () => window.loads++);
+    document.addEventListener("turbo:submit-end", (event) => {
+      window.submitted.push((event as CustomEvent<{ success: boolean }>).detail.success);
+    });
     document.addEventListener("turbo-virtual:stale", (event) => {
       const { reason } = (event as CustomEvent<{ reason: string }>).detail;
       window.seen.push({ type: event.type, reason });
@@ -57,12 +67,12 @@ const seen = (page: Page) => page.evaluate(() => window.seen);
 
 const renders = (page: Page) => page.evaluate(() => window.renders);
 
-/** The paths of the refreshes requested from now on, of the page or its frame. */
+/** The paths of the pages and frames requested from now on. */
 function refreshRequests(page: Page): string[] {
   const paths: string[] = [];
   page.on("request", (request) => {
     const { pathname } = new URL(request.url());
-    if (["/", "/nested/list", "/frame"].includes(pathname)) paths.push(pathname);
+    if (["/", "/nested/list", "/frame", "/other"].includes(pathname)) paths.push(pathname);
   });
   return paths;
 }
@@ -134,27 +144,175 @@ test("a page with a base URL is refreshed by a morph", async ({ page }) => {
   expect(requests).toEqual(["/nested/list"]);
 });
 
+/**
+ * Holds the next request for `path` until `release` is called.
+ *
+ * @param built - Whether the server answers right away, from its state at that time, and
+ * only the response is held.
+ */
+async function holdNext(page: Page, path: string, { built = false } = {}) {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  let reached = () => {};
+  const held = new Promise<void>((resolve) => (reached = resolve));
+  await page.route(
+    (url) => url.pathname === path,
+    async (route) => {
+      const response = built ? await route.fetch() : undefined;
+      reached();
+      await released;
+      await (response ? route.fulfill({ response }) : route.fallback());
+    },
+    { times: 1 },
+  );
+  return { held, release };
+}
+
+/** Has the server answer `path` with the page as it is now, whatever changes later. */
+async function freeze(page: Page, path: string, status = 200): Promise<void> {
+  const body = await (await page.request.get(page.url())).text();
+  await page.route(
+    (url) => url.pathname === path,
+    (route) => route.fulfill({ status, contentType: "text/html", body }),
+  );
+}
+
+/** Has the list find out that it is stale, without scrolling. */
+async function goStale(page: Page, fixture: Fixture): Promise<string> {
+  const { version } = await fixture.admin("move", { from: 1500, to: 10 });
+  await invalidate(fixture);
+  await expect.poll(() => seen(page)).toEqual([STALE_VERSION]);
+  return version;
+}
+
+/** Submits a form that is in no frame. */
+const submitForm = (page: Page, action: string) =>
+  page.evaluate((action) => {
+    const form = document.createElement("form");
+    form.method = "post";
+    form.action = action;
+    document.body.append(form);
+    form.requestSubmit();
+  }, action);
+
 test("a stale list does not keep the reader from leaving", async ({ page }) => {
   const fixture = await openList(page);
   await watch(page);
   const requests = refreshRequests(page);
-  let leave = () => {};
-  await page.route(
-    (url) => url.pathname === "/other",
-    async (route) => {
-      await new Promise<void>((resolve) => (leave = resolve));
-      await route.continue();
-    },
-  );
-  const leaving = page.waitForRequest((request) => new URL(request.url()).pathname === "/other");
+  const { held, release } = await holdNext(page, "/other");
   await page.evaluate(() => window.Turbo.visit("/other"));
-  await leaving;
-  await fixture.admin("move", { from: 1500, to: 10 });
-  await invalidate(fixture);
-  await expect.poll(() => seen(page)).toEqual([STALE_VERSION]);
-  leave();
+  await held;
+  await goStale(page, fixture);
+  release();
   await expect(page.getByRole("link", { name: "Back to the list" })).toBeVisible();
-  expect(requests).toEqual([]);
+  await expect.poll(() => page.evaluate(() => window.loads)).toBe(1);
+  // Nor does the list, which is gone, refresh the page that has come instead.
+  expect(requests).toEqual(["/other"]);
+});
+
+test("a stale list does not abort a form submission", async ({ page }) => {
+  const fixture = await openList(page);
+  await watch(page);
+  const requests = refreshRequests(page);
+  const { held, release } = await holdNext(page, "/submit");
+  await submitForm(page, "/submit?to=/other");
+  await held;
+  await goStale(page, fixture);
+  release();
+  await expect(page.getByRole("link", { name: "Back to the list" })).toBeVisible();
+  expect(requests).toEqual(["/other"]);
+});
+
+test("a refresh waits for a form submission that renders no page", async ({ page }) => {
+  const fixture = await openList(page);
+  await watch(page);
+  const requests = refreshRequests(page);
+  const { held, release } = await holdNext(page, "/submit");
+  await submitForm(page, "/submit");
+  await held;
+  const version = await goStale(page, fixture);
+  release();
+  await expect(fixture.list).toHaveAttribute("version", version);
+  await expect.poll(() => page.evaluate(() => window.loads)).toBe(1);
+  await goTo(page, "row-900");
+  expect(await page.evaluate(() => window.submitted)).toEqual([true]);
+  expect(requests).toEqual(["/"]);
+  expect(await seen(page)).toEqual([STALE_VERSION]);
+});
+
+test("a form submission that brings the list up to date is enough", async ({ page }) => {
+  const fixture = await openList(page);
+  await watch(page);
+  const requests = refreshRequests(page);
+  const { pathname, search } = new URL(page.url());
+  const { held, release } = await holdNext(page, "/submit");
+  await submitForm(page, `/submit?to=${encodeURIComponent(pathname + search)}`);
+  await held;
+  const version = await goStale(page, fixture);
+  release();
+  await expect(fixture.list).toHaveAttribute("version", version);
+  await expect.poll(() => page.evaluate(() => window.loads)).toBe(1);
+  await goTo(page, "row-900");
+  expect(await page.evaluate(() => window.submitted)).toEqual([true]);
+  expect(requests).toEqual(["/"]);
+  expect(await seen(page)).toEqual([STALE_VERSION]);
+});
+
+for (const { name, built, pages } of [
+  { name: "an older response is followed by one more", built: true, pages: ["/", "/"] },
+  { name: "a newer response is enough", built: false, pages: ["/"] },
+]) {
+  test(`when the list goes stale during a refresh, ${name}`, async ({ page }) => {
+    const fixture = await openList(page);
+    await watch(page);
+    const requests = refreshRequests(page);
+    const { held, release } = await holdNext(page, "/", { built });
+    await page.evaluate(() => window.Turbo.session.refresh(location.href));
+    await held;
+    const version = await goStale(page, fixture);
+    release();
+    await expect(fixture.list).toHaveAttribute("version", version);
+    await expect.poll(() => page.evaluate(() => window.loads)).toBe(pages.length);
+    await goTo(page, "row-900");
+    await expect(fixture.row("row-900")).toHaveAttribute("data-index", "900");
+    expect(requests).toEqual(pages);
+    expect(await seen(page)).toEqual([STALE_VERSION]);
+  });
+}
+
+test("a refresh waits until a rejected form is rendered", async ({ page }) => {
+  const fixture = await openList(page);
+  await watch(page);
+  const requests = refreshRequests(page);
+  await freeze(page, "/submit", 422);
+  const { held, release } = await holdNext(page, "/submit");
+  await submitForm(page, "/submit");
+  await held;
+  const version = await goStale(page, fixture);
+  release();
+  await expect(fixture.list).toHaveAttribute("version", version);
+  // The rejected form's page, and the refresh.
+  await expect.poll(() => renders(page)).toBe(2);
+  expect(await page.evaluate(() => window.submitted)).toEqual([false]);
+  expect(requests).toEqual(["/"]);
+  expect(await seen(page)).toEqual([STALE_VERSION]);
+});
+
+test("a refresh that had to wait is made once, even when it does not help", async ({ page }) => {
+  const fixture = await openList(page);
+  await watch(page);
+  const requests = refreshRequests(page);
+  await freeze(page, "/");
+  const { held, release } = await holdNext(page, "/");
+  await page.evaluate(() => window.Turbo.session.refresh(location.href));
+  await held;
+  await goStale(page, fixture);
+  release();
+  await expect.poll(() => page.evaluate(() => window.loads)).toBe(2);
+  await goTo(page, "row-900");
+  await goTo(page, "row-600");
+  expect(requests).toEqual(["/", "/"]);
+  expect(await seen(page)).toEqual([STALE_VERSION]);
 });
 
 test("a stale list in a frame does without Turbo", async ({ page }) => {

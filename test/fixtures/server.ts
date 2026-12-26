@@ -374,6 +374,16 @@ function rows(params: URLSearchParams, response: ServerResponse): void {
   else respond();
 }
 
+/** Answers a form: with a redirect to `to`, or else with a stream that changes nothing. */
+function submit(params: URLSearchParams, response: ServerResponse): void {
+  const to = params.get("to");
+  if (to) send(response, 303, "", "text/html", { Location: to });
+  else {
+    const stream = `<turbo-stream action="remove" target="nothing"></turbo-stream>`;
+    send(response, 200, stream, "text/vnd.turbo-stream.html");
+  }
+}
+
 function send(
   response: ServerResponse,
   status: number,
@@ -412,6 +422,8 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
       return send(response, 200, fixtureFrame(params), "text/html");
     case "/other":
       return send(response, 200, otherPage(params), "text/html");
+    case "/submit":
+      return submit(params, response);
     case "/rows":
       return rows(params, response);
     case "/admin":

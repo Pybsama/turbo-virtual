@@ -5,7 +5,7 @@ import {
   type Range,
   type VirtualizerOptions,
 } from "@tanstack/virtual-core";
-import { reportLoadError, reportStale } from "./events.ts";
+import { reportLoadError } from "./events.ts";
 import { PinnedRows } from "./focus.ts";
 import { HttpPageSource } from "./http-page-source.ts";
 import { KeyList } from "./key-list.ts";
@@ -18,6 +18,7 @@ import { Renderer } from "./renderer.ts";
 import type { RevealOptions } from "./reveal.ts";
 import { RowHeights } from "./row-height.ts";
 import { RowPages } from "./row-pages.ts";
+import { StaleList } from "./stale-list.ts";
 import { connectTurbo } from "./turbo-adapter.ts";
 
 const OVERSCAN = 5;
@@ -196,15 +197,16 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#keys = keys;
     this.#pins = new PinnedRows(list, pin);
     this.#httpSource = src;
-    this.#pages = new RowPages({
+    const staleList = new StaleList(this);
+    const pages = (this.#pages = new RowPages({
       source: { load: (...request) => this.source!.load(...request) },
       pageSize: this.#number("page-size", 32),
       keys,
       version,
       onChange: () => this.#render(),
-      onStale: (reason) => reportStale(this, { reason }),
+      onStale: (reason) => staleList.found({ reason }),
       onError: (offset, error) => reportLoadError(this, { offset, error }),
-    });
+    }));
     this.#running = new AbortController();
     const { signal } = this.#running;
     this.#position = new ReaderPosition({
@@ -228,6 +230,7 @@ export class TurboVirtualListElement extends HTMLElement {
     const disconnectTurbo = connectTurbo(this, list, {
       refreshStarting: () => this.#refreshStarting(),
       refreshRows: (html) => this.#refresh.receive(html),
+      idle: () => staleList.turboIdle(pages.isStale),
     });
     signal.addEventListener("abort", disconnectTurbo);
 

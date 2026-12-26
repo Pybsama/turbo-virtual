@@ -1,5 +1,3 @@
-import { requestRefresh } from "./turbo-adapter.ts";
-
 /** Detail of `turbo-virtual:stale`. */
 export interface StaleDetail {
   /**
@@ -17,10 +15,15 @@ export interface LoadErrorDetail {
   error: unknown;
 }
 
-/** Says that the list is out of date, and has it refreshed unless a listener cancels that. */
-export function reportStale(host: HTMLElement, detail: StaleDetail): void {
-  const event = new CustomEvent("turbo-virtual:stale", { bubbles: true, cancelable: true, detail });
-  if (host.dispatchEvent(event)) requestRefresh(host);
+/**
+ * Says that the list is out of date.
+ *
+ * @returns False when a listener has canceled the refresh.
+ */
+export function reportStale(host: HTMLElement, detail: StaleDetail): boolean {
+  return host.dispatchEvent(
+    new CustomEvent("turbo-virtual:stale", { bubbles: true, cancelable: true, detail }),
+  );
 }
 
 /** Says that a page of rows could not be loaded. */

@@ -32,9 +32,8 @@ export class RowPages {
   readonly #options: RowPagesOptions;
   #keys: KeyList;
   #version: string | null;
-  /** Whether a page has shown the keys to be out of date, and nothing has shown otherwise since. */
   #isStale = false;
-  /** Whether a refresh has been applied since then. */
+  /** Whether a refresh has been applied since the keys were last found stale. */
   #isRefreshed = false;
   /** Pages reported not to fit these keys, by offset, with the version they had. */
   readonly #reported = new Map<number, string | null>();
@@ -62,6 +61,11 @@ export class RowPages {
   /** Whether any page is on its way. */
   get loading(): boolean {
     return this.#loader.pending > 0;
+  }
+
+  /** Whether a page did not fit the keys, and nothing has shown them to be right since. */
+  get isStale(): boolean {
+    return this.#isStale;
   }
 
   /** Whether there is no HTML for a row, as its page has failed or came without it. */
