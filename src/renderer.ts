@@ -23,13 +23,19 @@ interface Turbo {
 // An attribute, not a record: it has to survive in a snapshot of the page.
 const PLACEHOLDER = "data-turbo-virtual-placeholder";
 
+const placeholderKeys = new WeakMap<Element, string>();
+
+/** The key of a mounted row or placeholder. */
+export function keyOf(row: Element): string {
+  return placeholderKeys.get(row) ?? row.id;
+}
+
 /** Mounts rows in a list in normal flow, standing in for the rest with padding. */
 export class Renderer {
   readonly #list: HTMLElement;
   readonly #placeholder: Element | null;
   /** The HTML each real row was built from or last updated to. */
   readonly #html = new WeakMap<Element, string>();
-  readonly #placeholderKeys = new WeakMap<Element, string>();
   /** Remembered, as a render can leave no row to read it from. */
   #rowTag: string;
 
@@ -77,6 +83,9 @@ export class Renderer {
           row = undefined;
         } else if (!skipUpdate(item.key)) {
           this.#update(row, content);
+        } else if (!this.#html.has(row)) {
+          // From the server's markup, and about to carry our traces.
+          this.#html.set(row, row.outerHTML);
         }
       }
       row ??= content === undefined ? this.#buildPlaceholder(item.key) : this.#build(content);
@@ -136,7 +145,7 @@ export class Renderer {
     const mounted = new Map<string, HTMLElement>();
     const removed: string[] = [];
     for (const row of this.#rows()) {
-      const key = this.#placeholderKeys.get(row) ?? row.id;
+      const key = keyOf(row);
       if (wanted.has(key) && !mounted.has(key)) {
         mounted.set(key, row);
       } else {
@@ -160,7 +169,7 @@ export class Renderer {
     row.removeAttribute("id");
     row.setAttribute(PLACEHOLDER, "");
     row.style.boxSizing = "border-box";
-    this.#placeholderKeys.set(row, key);
+    placeholderKeys.set(row, key);
     return row;
   }
 

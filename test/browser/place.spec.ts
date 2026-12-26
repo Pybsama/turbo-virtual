@@ -1,0 +1,338 @@
+import { expect, test, type Page } from "@playwright/test";
+import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-element.ts";
+import { expectPlace, goTo, openList, place } from "./helpers.ts";
+
+type RevealOptions = Parameters<TurboVirtualListElement["reveal"]>[1];
+
+// The rows mounted around row-900 are on two pages.
+const PAGES_AROUND_ROW_900 = 2;
+
+/** What `reveal` resolves with, as the row's id and text; it has to be in the document. */
+const reveal = (page: Page, key: string, options?: RevealOptions) =>
+  page.evaluate(
+    async ([key, options]) => {
+      const host = document.querySelector<TurboVirtualListElement>("#list")!;
+      const row = await host.reveal(key, options);
+      return row && { id: row.id, text: row.querySelector(".t")!.textContent, in: row.isConnected };
+    },
+    [key, options] as const,
+  );
+
+const rowNumber = async (page: Page) => Number((await place(page))?.key.replace("row-", ""));
+
+/** Scrolls 60000 px down with the wheel, again when the browser undoes it. */
+async function wheelAway(page: Page): Promise<void> {
+  await page.locator("#list").hover({ position: { x: 5, y: 300 } });
+  await expect
+    .poll(async () => {
+      const number = await rowNumber(page);
+      if (number <= 900) await page.mouse.wheel(0, 60_000);
+      return number;
+    })
+    .toBeGreaterThan(900);
+}
+
+/**
+ * Hides the list until resize observers have seen it without a height, then shows it.
+ * That is within a frame; `long` also waits for the browser to take focus away and for
+ * virtual-core to read the offset once more, 150 ms after the last scroll.
+ */
+async function hideAndShow(page: Page, long: boolean): Promise<void> {
+  await page.locator("#list").evaluate(async (host, long) => {
+    // Created after the element's own observers, so it is called after them.
+    const height = (matches: (height: number) => boolean) =>
+      new Promise<void>((resolve) => {
+        const observer = new ResizeObserver(() => {
+          if (!matches(host.clientHeight)) return;
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe(host);
+      });
+    if (long) {
+      await new Promise((resolve) => {
+        host.addEventListener("scroll", resolve, { once: true });
+        host.scrollTop += 1;
+      });
+    }
+    // Starts after virtual-core's own timer, so it also ends after it.
+    const read = new Promise((resolve) => setTimeout(resolve, 150));
+    host.style.display = "none";
+    await height((px) => px === 0);
+    if (long) {
+      await read;
+      while (document.activeElement !== document.body) await new Promise(requestAnimationFrame);
+    }
+    host.style.display = "";
+    await height((px) => px > 0);
+  }, long);
+}
+
+test("reveal resolves with the mounted row at the top", async ({ page }) => {
+  await openList(page);
+  expect(await reveal(page, "row-900")).toEqual({
+    id: "row-900",
+    text: "cards row-900 rev 0",
+    in: true,
+  });
+  await expectPlace(page, "row-900", 0);
+});
+
+test("reveal resolves null for an unknown key", async ({ page }) => {
+  await openList(page);
+  expect(await reveal(page, "row-9999")).toBeNull();
+  await expectPlace(page, "row-1", -(await page.locator(".summary").boundingBox())!.height);
+});
+
+test("reveal with focus moves focus to the row", async ({ page }) => {
+  const { row } = await openList(page);
+  await reveal(page, "row-900", { focus: true });
+  await expect(row("row-900")).toBeFocused();
+  await expectPlace(page, "row-900", 0);
+});
+
+for (const align of ["center", "end"] as const) {
+  test(`reveal aligns the row to the ${align} of the viewport`, async ({ page }) => {
+    const { list, row } = await openList(page, { kind: "thread" });
+    await reveal(page, "row-252", { align });
+    await expect
+      .poll(async () => {
+        const viewport = (await list.boundingBox())!;
+        const box = (await row("row-252").boundingBox())!;
+        const above = box.y - viewport.y;
+        const below = viewport.height - above - box.height;
+        return Math.abs(align === "center" ? above - below : below);
+      })
+      .toBeLessThanOrEqual(1);
+  });
+}
+
+test("reveal leaves the end of a thread", async ({ page }) => {
+  const { list, row } = await openList(page, { kind: "thread" });
+  await expect(row("row-500")).toBeInViewport();
+  // Mounted already, so nothing but the reveal itself moves the reader.
+  await reveal(page, "row-495");
+  await expectPlace(page, "row-495", 0);
+  await list.evaluate((host) => {
+    host.style.height = "500px";
+  });
+  await expect.poll(() => list.evaluate((host) => host.clientHeight)).toBe(500);
+  await expectPlace(page, "row-495", 0);
+});
+
+test("a row that cannot reach the top is revealed and then let go", async ({ page }) => {
+  const { list, row } = await openList(page);
+  expect(await reveal(page, "row-2000")).toMatchObject({ id: "row-2000" });
+  await expect(row("row-2000")).toBeInViewport();
+  await list.evaluate((host) => {
+    host.scrollTop -= 3000;
+  });
+  await expect(row("row-2000")).not.toBeAttached();
+});
+
+test("a focused row stays mounted when scrolled away", async ({ page }) => {
+  const { row } = await openList(page);
+  await goTo(page, "row-264");
+  const input = row("row-265").locator("input");
+  await input.focus();
+  await wheelAway(page);
+  await expect(row("row-265")).toBeAttached();
+  await expect(input).toBeFocused();
+  await page.keyboard.type("draft");
+  await expect(input).toHaveValue("draft");
+});
+
+test("a pinned row stays mounted", async ({ page }) => {
+  const { list, row } = await openList(page);
+  await row("row-10").evaluate((element) => element.setAttribute("data-turbo-virtual-pin", ""));
+  await wheelAway(page);
+  await expect(row("row-10")).toBeAttached();
+  await expect(row("row-11")).not.toBeAttached();
+
+  await goTo(page, "row-1");
+  await list.evaluate((host) => host.setAttribute("pin", "[data-keep]"));
+  await row("row-12").evaluate((element) => element.setAttribute("data-keep", ""));
+  await wheelAway(page);
+  await expect(row("row-12")).toBeAttached();
+  await expect(row("row-10")).not.toBeAttached();
+});
+
+test("a pinned row is updated once it is no longer pinned", async ({ page }) => {
+  const { admin, list, row } = await openList(page);
+  await row("row-1").evaluate((element) => element.setAttribute("data-turbo-virtual-pin", ""));
+  await admin("bump", { id: "row-1" });
+  await admin("bump", { id: "row-2" });
+  // Assigning a source requests the rows again.
+  await list.evaluate((host: TurboVirtualListElement) => {
+    host.source = null;
+  });
+  await expect(row("row-2").locator(".t")).toHaveText("cards row-2 rev 1");
+  await expect(row("row-1").locator(".t")).toHaveText("cards row-1 rev 0");
+  await row("row-1").evaluate((element) => element.removeAttribute("data-turbo-virtual-pin"));
+  await expect(row("row-1").locator(".t")).toHaveText("cards row-1 rev 1");
+});
+
+test("moving focus inside a row does not update it", async ({ page }) => {
+  const { admin, list, row } = await openList(page);
+  const input = row("row-1").locator("input");
+  await input.focus();
+  await page.keyboard.type("draft");
+  await admin("bump", { id: "row-1" });
+  await admin("bump", { id: "row-2" });
+  await list.evaluate((host: TurboVirtualListElement) => {
+    host.source = null;
+  });
+  await expect(row("row-2").locator(".t")).toHaveText("cards row-2 rev 1");
+  await row("row-1").locator("button").focus();
+  await expect(input).toHaveValue("draft");
+  await row("row-2").locator("button").focus();
+  await expect(row("row-1").locator(".t")).toHaveText("cards row-1 rev 1");
+});
+
+test("the place is tracked while scrolling inside the mounted range", async ({ page }) => {
+  const { list } = await openList(page);
+  await goTo(page, "row-264", 30);
+  const recorded = await list.evaluate(async (host: TurboVirtualListElement) => {
+    for (const px of [7, 5]) {
+      const scrolled = new Promise((resolve) => {
+        host.addEventListener("scroll", resolve, { once: true });
+      });
+      host.scrollTop += px;
+      await scrolled;
+    }
+    return host.place;
+  });
+  expect(recorded?.key).toBe("row-264");
+  expect(Math.abs(recorded!.offset - 42)).toBeLessThanOrEqual(1);
+});
+
+for (const by of ["another reveal", "the wheel"] as const) {
+  test(`a superseded reveal resolves null: ${by}`, async ({ page }) => {
+    const { admin, heldRequests, list } = await openList(page);
+    await admin("hold");
+    const first = reveal(page, "row-900", { focus: true });
+    await heldRequests(PAGES_AROUND_ROW_900);
+    if (by === "the wheel") {
+      await list.hover({ position: { x: 5, y: 300 } });
+      await page.mouse.wheel(0, 10);
+      expect(await first).toBeNull();
+      await admin("release");
+    } else {
+      const second = reveal(page, "row-1500");
+      expect(await first).toBeNull();
+      await admin("release");
+      expect(await second).toMatchObject({ id: "row-1500" });
+    }
+    await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+    expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("BODY");
+  });
+}
+
+const endings: Record<string, (host: TurboVirtualListElement) => void> = {
+  "the list disconnects": (host) => host.remove(),
+  "src changes": (host) => host.setAttribute("src", `${host.getAttribute("src")}&other=1`),
+  "its key leaves the list": (host) => {
+    const keys = JSON.parse(host.getAttribute("keys")!) as string[];
+    host.setAttribute("keys", JSON.stringify(keys.filter((key) => key !== "row-900")));
+  },
+};
+for (const [name, end] of Object.entries(endings)) {
+  test(`a reveal resolves null when ${name}`, async ({ page }) => {
+    const { admin, heldRequests, list } = await openList(page);
+    await admin("hold");
+    const revealed = reveal(page, "row-900");
+    await heldRequests(PAGES_AROUND_ROW_900);
+    await list.evaluate(end);
+    expect(await revealed).toBeNull();
+    await admin("release");
+  });
+}
+
+test("a reveal resolves null when its page fails or lacks the row", async ({ page }) => {
+  const { admin } = await openList(page);
+  await admin("fail", { count: PAGES_AROUND_ROW_900 });
+  expect(await reveal(page, "row-900")).toBeNull();
+  // Known to have failed by now, so there is no request to wait for.
+  expect(await reveal(page, "row-901")).toBeNull();
+  await admin("remove", { id: "row-1500" });
+  expect(await reveal(page, "row-1500")).toBeNull();
+});
+
+test("a reveal waits for a hidden list to be shown", async ({ page }) => {
+  const { list } = await openList(page);
+  await list.evaluate((host) => {
+    host.style.display = "none";
+  });
+  const revealed = reveal(page, "row-900");
+  await list.evaluate((host) => {
+    host.style.display = "";
+  });
+  expect(await revealed).toMatchObject({ id: "row-900" });
+  await expectPlace(page, "row-900", 0);
+});
+
+test("a pin added by the application counts at once", async ({ page }) => {
+  const { list, row } = await openList(page);
+  await goTo(page, "row-264");
+  await list.evaluate((host) => {
+    document.getElementById("row-270")!.setAttribute("data-turbo-virtual-pin", "");
+    host.scrollTop += 60_000;
+  });
+  await expect.poll(() => rowNumber(page)).toBeGreaterThan(900);
+  await expect(row("row-270")).toBeAttached();
+});
+
+for (const [where, long] of [
+  ["in view", true],
+  ["scrolled away", true],
+  ["in view", false],
+  ["scrolled away", false],
+] as const) {
+  test(`a hidden list keeps its pinned editor: ${where}, ${long ? "long" : "briefly"}`, async ({
+    page,
+  }) => {
+    const { row } = await openList(page);
+    await goTo(page, "row-264", 30);
+    const input = row("row-265").locator("input");
+    await input.focus();
+    await page.keyboard.type("draft");
+    await input.evaluate((element) => Object.assign(element, { original: true }));
+    if (where === "scrolled away") await wheelAway(page);
+    await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+    const before = (await place(page))!;
+
+    await hideAndShow(page, long);
+    await expectPlace(page, before.key, before.offset + (long ? 1 : 0));
+    // Renders again, by which time hiding has taken the focus.
+    await page.locator("#list").evaluate((host) => {
+      host.scrollTop += 2000;
+    });
+    await expect.poll(async () => (await place(page))?.key).not.toBe(before.key);
+    await expect(input).toHaveValue("draft");
+    expect(await input.evaluate((element) => "original" in element)).toBe(true);
+  });
+}
+
+test("a row growing above the viewport does not move the reader", async ({ page }) => {
+  const { row } = await openList(page);
+  await goTo(page, "row-264", 30);
+  await row("row-262").evaluate((element) => {
+    element.style.minHeight = "300px";
+  });
+  await expect.poll(async () => (await row("row-262").boundingBox())?.height).toBe(300);
+  await expectPlace(page, "row-264", 30);
+});
+
+test("a render before the scroll event does not undo the scrolling", async ({ page }) => {
+  const { row } = await openList(page);
+  await goTo(page, "row-264", 30);
+  await page.locator("#list").evaluate((host) => {
+    // The pin causes the render, and the height a correction of the offset in it.
+    const above = document.getElementById("row-262")!;
+    above.setAttribute("data-turbo-virtual-pin", "");
+    above.style.minHeight = "300px";
+    host.scrollTop += 2000;
+  });
+  await expect.poll(async () => (await row("row-262").boundingBox())?.height).toBe(300);
+  await expect.poll(() => rowNumber(page)).toBeGreaterThan(280);
+});

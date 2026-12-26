@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, type Locator, type Page } from "@playwright/test";
+import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-element.ts";
 
 declare global {
   interface Window {
@@ -213,6 +214,28 @@ export async function expectPlace(
       return near ? { key, offset } : actual;
     })
     .toEqual({ key, offset });
+}
+
+/** reveal(key, { align: "start" }), then scroll down by `offset` px, then expectPlace. */
+export async function goTo(page: Page, key: string, offset = 0, listId = "list"): Promise<void> {
+  const found = await page.evaluate(
+    async ([key, offset, listId]) => {
+      const host = document.getElementById(listId) as TurboVirtualListElement;
+      const row = await host.reveal(key, { align: "start" });
+      const selector = host.getAttribute("scroller");
+      const scroller =
+        selector === "window"
+          ? document.scrollingElement!
+          : selector === null
+            ? host
+            : host.closest(selector)!;
+      if (offset !== 0) scroller.scrollTop += offset;
+      return row !== null;
+    },
+    [key, offset, listId] as const,
+  );
+  expect(found, `reveal("${key}") found the row`).toBe(true);
+  await expectPlace(page, key, offset, listId);
 }
 
 /** Keys of the rows in the DOM, placeholders included, in DOM order. */

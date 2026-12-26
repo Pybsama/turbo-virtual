@@ -1,0 +1,41 @@
+/** Where in the viewport to put a revealed row. */
+export type RevealAlign = "start" | "center" | "end";
+
+/** Configuration of a reveal. */
+export interface RevealOptions {
+  /** Default `start`. */
+  align?: RevealAlign;
+  /** Whether to focus the row once it is there. */
+  focus?: boolean;
+}
+
+/** One call to reveal a row, until its promise is settled. */
+export class Reveal {
+  readonly key: string;
+  readonly align: RevealAlign;
+  readonly promise: Promise<HTMLElement | null>;
+  readonly #focus: boolean;
+  #resolve!: (row: HTMLElement | null) => void;
+
+  constructor(key: string, { align = "start", focus = false }: RevealOptions) {
+    this.key = key;
+    this.align = align;
+    this.#focus = focus;
+    this.promise = new Promise((resolve) => {
+      this.#resolve = resolve;
+    });
+  }
+
+  /** Px that `row` has to sit above the top of a viewport of `height` px. */
+  offset(row: HTMLElement, height: number): number {
+    if (this.align === "start") return 0;
+    const spare = height - row.getBoundingClientRect().height;
+    return this.align === "end" ? -spare : -spare / 2;
+  }
+
+  /** Call once, with null when the row will not be shown. */
+  settle(row: HTMLElement | null): void {
+    if (this.#focus) row?.focus({ preventScroll: true });
+    this.#resolve(row);
+  }
+}

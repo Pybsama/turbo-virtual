@@ -10,8 +10,8 @@ export interface RowPagesOptions {
   source: PageSource;
   pageSize: number;
   keys: KeyList;
-  /** Called when a page has brought rows. */
-  onRows(): void;
+  /** Called when a page has brought rows, or has failed. */
+  onChange(): void;
 }
 
 /** The HTML of a list's rows: what is held, what is missing, and which pages to ask for. */
@@ -19,22 +19,32 @@ export class RowPages {
   readonly #pageSize: number;
   readonly #cache = new RowCache();
   readonly #loader: PageLoader;
-  readonly #onRows: () => void;
+  readonly #onChange: () => void;
   #keys: KeyList;
   /** Rows their own page did not bring; asking for it again would loop. */
   readonly #missing = new Set<string>();
 
-  constructor({ source, pageSize, keys, onRows }: RowPagesOptions) {
+  constructor({ source, pageSize, keys, onChange }: RowPagesOptions) {
     this.#pageSize = pageSize;
     this.#keys = keys;
-    this.#onRows = onRows;
+    this.#onChange = onChange;
     this.#loader = new PageLoader({
       source,
       pageSize,
       onPage: (offset, page) => this.#arrived(offset, page),
       // The placeholders stay.
-      onError: () => {},
+      onError: () => this.#onChange(),
     });
+  }
+
+  /** Whether any page is on its way. */
+  get loading(): boolean {
+    return this.#loader.pending > 0;
+  }
+
+  /** Whether a row's page has failed, or came without the row. */
+  unavailable(key: string): boolean {
+    return this.#missing.has(key) || this.#loader.failedAt(this.#pageOf(this.#keys.indexOf(key)));
   }
 
   /** The HTML of a row, fresh or stale. */
@@ -60,7 +70,7 @@ export class RowPages {
     for (const index of indexes) {
       const key = this.#keys.at(index);
       if (key === undefined || this.#cache.isFresh(key) || this.#missing.has(key)) continue;
-      offsets.add(index - (index % this.#pageSize));
+      offsets.add(this.#pageOf(index));
     }
     this.#loader.want(offsets);
   }
@@ -89,11 +99,16 @@ export class RowPages {
     this.#missing.clear();
   }
 
+  /** The offset of the page that holds the row at `index`. */
+  #pageOf(index: number): number {
+    return index - (index % this.#pageSize);
+  }
+
   #arrived(offset: number, page: Page): void {
     this.add(page.rows);
     for (const key of this.#keys.keys.slice(offset, offset + this.#pageSize)) {
       if (!this.#cache.isFresh(key)) this.#missing.add(key);
     }
-    this.#onRows();
+    this.#onChange();
   }
 }
