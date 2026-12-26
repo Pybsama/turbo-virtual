@@ -17,7 +17,7 @@ export interface ListOptions {
   mode?: "page" | "frame" | "frame-replace";
   n?: number;
   /** `outer` gives each list of a twin page its own scroller, `shared` one for both. */
-  scroller?: "self" | "outer" | "shared" | "window";
+  scroller?: "self" | "outer" | "shared" | "window" | "html" | "body";
   twin?: boolean;
   footer?: number;
   pageSize?: number;
@@ -178,7 +178,7 @@ function measure(page: Page, listId: string): Promise<Measurement> {
     const scroller = host.getAttribute("scroller");
     let top = 0;
     let bottom = window.innerHeight;
-    if (scroller !== "window") {
+    if (!["window", "html", "body"].includes(scroller!)) {
       const box = scroller === null ? host : host.closest(scroller)!;
       top = box.getBoundingClientRect().top + box.clientTop;
       bottom = top + box.clientHeight;
@@ -229,12 +229,11 @@ export async function goTo(page: Page, key: string, offset = 0, listId = "list")
       const host = document.getElementById(listId) as TurboVirtualListElement;
       const row = await host.reveal(key, { align: "start" });
       const selector = host.getAttribute("scroller");
-      const scroller =
-        selector === "window"
-          ? document.scrollingElement!
-          : selector === null
-            ? host
-            : host.closest(selector)!;
+      const scroller = ["window", "html", "body"].includes(selector!)
+        ? document.scrollingElement!
+        : selector === null
+          ? host
+          : host.closest(selector)!;
       if (offset !== 0) scroller.scrollTop += offset;
       return row !== null;
     },
@@ -282,12 +281,11 @@ export async function toEnd(page: Page, listId = "list"): Promise<void> {
       page.evaluate((listId) => {
         const host = document.getElementById(listId)!;
         const selector = host.getAttribute("scroller");
-        const element =
-          selector === "window"
-            ? null
-            : selector === null
-              ? host
-              : host.closest<HTMLElement>(selector)!;
+        const element = ["window", "html", "body"].includes(selector!)
+          ? null
+          : selector === null
+            ? host
+            : host.closest<HTMLElement>(selector)!;
         const scroller = element ?? document.scrollingElement!;
         const bottom = element
           ? element.getBoundingClientRect().top + element.clientTop + element.clientHeight

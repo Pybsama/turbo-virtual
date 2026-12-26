@@ -164,6 +164,8 @@ function hostHtml(options: PageOptions, n: 1 | 2): string {
   const scrollerAttribute = {
     outer: ` scroller="#scroller${suffix}"`,
     shared: ` scroller="#scroller"`,
+    html: ` scroller="html"`,
+    body: ` scroller="body"`,
     window: ` scroller="window"`,
   }[scroller];
 

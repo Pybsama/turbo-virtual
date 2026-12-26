@@ -273,3 +273,15 @@ for (const scroller of ["shared", "window"] as const) {
     await expectPlace(page, "t-row-100", 30, "list-2");
   });
 }
+
+for (const scroller of ["html", "body"] as const) {
+  test(`scroller=${scroller} is the window`, async ({ page }) => {
+    const { row } = await openList(page, { scroller });
+    await expectOpenedAtStart(page);
+    await toEnd(page);
+    await expect(row("row-2000")).toBeInViewport();
+    await goTo(page, "row-900", 30);
+    await expectRealRows(page);
+    expect((await mountedKeys(page)).length).toBeLessThanOrEqual(40);
+  });
+}

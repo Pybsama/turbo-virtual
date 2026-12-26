@@ -49,7 +49,9 @@ export class Scroller {
     if (selector === "window") return new Scroller(null);
     const element = host.closest<HTMLElement>(selector);
     if (!element) throw new TypeError(`No ancestor matches scroller="${selector}"`);
-    return new Scroller(element);
+    // The page scrolls by the window, whose events these do not get.
+    const isPage = [document.documentElement, document.body].includes(element);
+    return new Scroller(isPage ? null : element);
   }
 
   private constructor(element: HTMLElement | null) {
