@@ -53,15 +53,19 @@ async function setUp(page: Page, options: ListOptions): Promise<Fixture> {
 
 const input = ({ row }: Fixture) => row("row-265").locator("input");
 
-/** Refreshes, and waits until rows have been fetched again. */
+/**
+ * Refreshes, and waits until the rows that were fetched again are rendered.
+ *
+ * @param visible - A row in view, which changes on the server to show that.
+ */
 async function refreshRows(
   page: Page,
-  { refresh }: Fixture,
-  how?: "frame" | "page",
+  { admin, refresh, row }: Fixture,
+  { how, visible = "row-267" }: { how?: "frame" | "page"; visible?: string } = {},
 ): Promise<void> {
-  const loaded = page.waitForResponse((response) => new URL(response.url()).pathname === "/rows");
+  const { html } = await admin("bump", { id: visible });
   await refresh(1, how);
-  await (await loaded).finished();
+  await expect(row(visible).locator(".t")).toHaveText(/cards row-\d+ rev \d+/.exec(html!)![0]);
 }
 
 const timesMorphed = (page: Page, id: string) =>
@@ -180,9 +184,9 @@ for (const mode of ["frame", "page"] as const) {
     test("a pinned row moves while off screen", async ({ page }) => {
       const fixture = await setUp(page, { mode });
       await input(fixture).focus();
-      await wheelAway(page);
+      const { key } = await wheelAway(page);
       await fixture.admin("move", { from: 264, to: 266 });
-      await refreshRows(page, fixture);
+      await refreshRows(page, fixture, { visible: key });
       await expect(fixture.row("row-265")).toHaveAttribute("data-index", "266");
       await expect(input(fixture)).toBeFocused();
     });
@@ -193,7 +197,13 @@ for (const mode of ["frame", "page"] as const) {
       const other = (await place(page, "list-2"))!;
       const keys = await mountedKeys(page, "list-2");
       await fixture.admin("move", { from: 1500, to: 10 });
+      await fixture.admin("bump", { kind: "thread", id: other.key });
       await refreshRows(page, fixture);
+      // A frame refresh leaves the other list alone.
+      const rev = mode === "page" ? 1 : 0;
+      await expect(fixture.row(other.key).locator(".t")).toHaveText(
+        `thread ${other.key} rev ${rev}`,
+      );
       await expect(fixture.row("row-265")).toHaveAttribute("data-index", "265");
       await expectPlace(page, "row-264", 30);
       await expectPlace(page, other.key, other.offset, "list-2");
@@ -213,7 +223,7 @@ for (const mode of ["frame", "page"] as const) {
       await input(fixture).focus();
       const { key, offset } = await wheelAway(page);
       await fixture.admin("move", { from: 1500, to: 10 });
-      await refreshRows(page, fixture);
+      await refreshRows(page, fixture, { visible: key });
       await expect(fixture.row("row-265")).toHaveAttribute("data-index", "265");
       await expectPlace(page, key, offset);
       await expect(input(fixture)).toBeFocused();
@@ -257,7 +267,7 @@ for (const mode of ["frame", "page"] as const) {
 test("a page refresh reaches a list inside a reloadable frame", async ({ page }) => {
   const fixture = await setUp(page, { mode: "frame" });
   const { version } = await fixture.admin("move", { from: 1500, to: 10 });
-  await refreshRows(page, fixture, "page");
+  await refreshRows(page, fixture, { how: "page" });
   await expect(fixture.list).toHaveAttribute("version", version);
   await expect(fixture.row("row-265")).toHaveAttribute("data-index", "265");
   await expectPlace(page, "row-264", 30);
@@ -266,6 +276,7 @@ test("a page refresh reaches a list inside a reloadable frame", async ({ page })
 
 test("new keys set by a script count as a refresh", async ({ page }) => {
   const fixture = await setUp(page, {});
+  await fixture.admin("bump", { id: "row-267" });
   const { keys, version } = await fixture.admin("move", { from: 1500, to: 10 });
   await fixture.list.evaluate(
     (host, [keys, version]) => {
@@ -276,6 +287,7 @@ test("new keys set by a script count as a refresh", async ({ page }) => {
     },
     [JSON.stringify(keys), version] as const,
   );
+  await expect(fixture.row("row-267").locator(".t")).toHaveText("cards row-267 rev 1");
   await expect(fixture.row("row-265")).toHaveAttribute("data-index", "265");
   await expectPlace(page, "row-264", 37);
   await expect(fixture.row("row-265")).toBeFocused();
