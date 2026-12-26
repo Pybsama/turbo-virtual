@@ -179,10 +179,7 @@ export class ReaderPosition {
     const { pending } = this.#place;
     const virtualizer = this.#virtualizer;
     if (!pending || !virtualizer || this.isHidden) return;
-    const index = this.#options.indexOf(pending.key);
-    const [start] = virtualizer.getOffsetForIndex(index, "start") ?? [];
-    if (start === undefined) return;
-    virtualizer.scrollToOffset(start + pending.offset);
+    this.#scrollToPlace(virtualizer, pending);
     this.#reportOffset();
   }
 
@@ -250,11 +247,16 @@ export class ReaderPosition {
 
   /** Scrolls towards the pending place, or the last bit when its row is mounted. */
   #seek(virtualizer: ListVirtualizer, rows: Map<string, HTMLElement>, pending: Place): void {
-    const { indexOf, isPlaceholder, isLoading } = this.#options;
+    const { indexOf, isPlaceholder, isLoading, isUnavailable } = this.#options;
     const row = rows.get(pending.key);
     if (!row || isPlaceholder(row)) {
-      const align = this.#reveal?.align ?? "start";
-      virtualizer.scrollToIndex(indexOf(pending.key), { align });
+      if (this.#reveal) {
+        virtualizer.scrollToIndex(indexOf(pending.key), { align: this.#reveal.align });
+        return;
+      }
+      this.#scrollToPlace(virtualizer, pending);
+      // Its content will not come, so this is as close as it gets.
+      if (isUnavailable(pending.key)) this.release();
       return;
     }
     const scroller = this.#scroller;
@@ -266,6 +268,12 @@ export class ReaderPosition {
     virtualizer.scrollBy(delta);
     // At the end of the scroller this is as close as it gets.
     if (scroller.scrollTop === before && !loading) this.#place.pending = null;
+  }
+
+  /** Scrolls to where virtual-core has a place, which is exact once its rows are measured. */
+  #scrollToPlace(virtualizer: ListVirtualizer, { key, offset }: Place): void {
+    const [start] = virtualizer.getOffsetForIndex(this.#options.indexOf(key), "start") ?? [];
+    if (start !== undefined) virtualizer.scrollToOffset(start + offset);
   }
 
   #settleReveal(rows: Map<string, HTMLElement>): void {

@@ -290,6 +290,67 @@ test("rows in view stay mounted when many are added above", async ({ page }) => 
   expect(await taggedRowsKept(page)).toBe(true);
 });
 
+/** Scrolls to where no rows are loaded, 24 px past the top of one, and answers its key. */
+async function toUnloadedRows(page: Page): Promise<string> {
+  await page.locator("#list").evaluate((host) => {
+    host.scrollTop = 80_000;
+  });
+  await expect
+    .poll(async () => Number((await place(page))?.key.replace("row-", "")))
+    .toBeGreaterThan(800);
+  const { key, offset } = (await place(page))!;
+  await page.locator("#list").evaluate((host, by) => {
+    host.scrollTop += by;
+  }, 24 - offset);
+  await expectPlace(page, key, 24);
+  return key;
+}
+
+test("a refresh while the top row is loading keeps its offset", async ({ page }) => {
+  const { admin, refresh } = await openList(page);
+  await admin("hold");
+  const key = await toUnloadedRows(page);
+  await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
+  const { held } = await admin("state");
+  await refresh();
+  await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(held);
+  await expectPlace(page, key, 24);
+  await admin("release");
+  await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+  await expectPlace(page, key, 24);
+});
+
+test("a refresh whose page fails keeps the offset, and lets go of it", async ({ page }) => {
+  const { admin, list, refresh } = await openList(page);
+  await admin("fail", { count: 1000 });
+  const key = await toUnloadedRows(page);
+  let failed = 0;
+  page.on("response", (response) => {
+    if (response.status() === 500) failed++;
+  });
+  await refresh();
+  await expect.poll(() => failed).toBeGreaterThan(0);
+  await expectPlace(page, key, 24);
+
+  // Renders without scrolling, so a place still being restored would scroll the list.
+  const scrolledBy = () =>
+    list.evaluate(async (host) => {
+      const before = host.scrollTop;
+      const summary = host.querySelector<HTMLElement>(".summary")!;
+      summary.style.height = `${summary.offsetHeight + 50}px`;
+      await new Promise<void>((resolve) => {
+        // Created after the element's own observer, so it is called after it.
+        const observer = new ResizeObserver(() => {
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe(summary);
+      });
+      return host.scrollTop - before;
+    });
+  await expect.poll(scrolledBy).toBe(0);
+});
+
 test("a focused row that moves keeps focus and draft without moveBefore", async ({ page }) => {
   await page.addInitScript(() => {
     delete (Element.prototype as Partial<Element>).moveBefore;
