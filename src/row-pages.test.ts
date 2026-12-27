@@ -181,6 +181,14 @@ describe("RowPages", () => {
     expect(pages.isRefuted).toBe(true);
   });
 
+  test("takes a page of another source for a sign that all is well", async () => {
+    const { pages, load } = setup();
+    await load(0, page("ab", "2"));
+    pages.sourceChanged();
+    await load(0, page("ab"));
+    expect(pages.isConfirmed("a")).toBe(true);
+  });
+
   test("ignores the invalidation of a row it does not have", () => {
     const { pages, answer } = setup();
     answer.mockReturnValue(new Promise(() => {}));

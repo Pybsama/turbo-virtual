@@ -88,7 +88,7 @@ export class TurboVirtualListElement extends HTMLElement {
   set source(source: PageSource | null) {
     this.#customSource = source;
     if (!this.#running) return;
-    this.#pages.markStale();
+    this.#pages.sourceChanged();
     this.#render();
   }
 

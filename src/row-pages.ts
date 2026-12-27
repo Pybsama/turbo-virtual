@@ -35,7 +35,7 @@ export class RowPages {
   #isStale = false;
   /** Whether `onStale` has been called for that. */
   #isReported = false;
-  /** Whether a refresh has been applied since the keys were last found stale. */
+  /** Whether a refresh, or another source, has come since the keys were last found stale. */
   #isRefreshed = false;
   /** Pages reported not to fit these keys, by offset, with the version they had. */
   readonly #reported = new Map<number, string | null>();
@@ -149,6 +149,12 @@ export class RowPages {
   markStale(): void {
     this.#cache.markAllStale();
     this.reset();
+  }
+
+  /** Call when pages come from elsewhere: all are requested again, and tell anew whether the keys fit. */
+  sourceChanged(): void {
+    this.#isRefreshed = true;
+    this.markStale();
   }
 
   /** Requests failed pages again when they are wanted. */

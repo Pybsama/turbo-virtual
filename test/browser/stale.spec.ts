@@ -1236,12 +1236,13 @@ for (const { key, log } of [
     const { held, release } = await holdNext(page, "/");
     const version = await deleteHeldRow(page, fixture);
     await held;
-    const revealed = revealLog(page, key);
+    const revealed = settled(revealLog(page, key));
     // Shown already, and could be taken for the answer.
     await expect(fixture.row(key)).toBeInViewport();
     await expect(fixture.row(key)).not.toBeFocused();
+    expect(revealed()).toBe("pending");
     release();
-    expect(await revealed).toEqual(log);
+    await expect.poll(revealed).toEqual(log);
     await expect(fixture.list).toHaveAttribute("version", version);
   });
 }
@@ -1256,6 +1257,39 @@ test("a reveal finds its row when the change was undone before the refresh", asy
   await admin("move", { from: 270, to: 264 });
   release();
   expect(await revealed).toEqual(["stale", "focus row-265", "row-265 at 264"]);
+});
+
+for (const recover of [false, true]) {
+  const name = recover ? "the element" : "the application";
+  test(`a refresh by ${name} that brings the same makes held rows an answer`, async ({ page }) => {
+    const fixture = await openList(page, { recover });
+    await watch(page);
+    const { held, release } = await holdNext(page, "/");
+    await fixture.admin("move", { from: 1500, to: 10 });
+    await showStaleRow(page, fixture, 900);
+    await expect.poll(() => seen(page)).toEqual([STALE_VERSION]);
+    await fixture.admin("move", { from: 10, to: 1500 });
+    // Where the refresh brings every row in view.
+    await showStaleRow(page, fixture, 1);
+    const refreshed = recover ? held : fixture.refresh();
+    release();
+    await refreshed;
+    await expect.poll(() => renders(page)).toBe(1);
+    expect(await revealLog(page, "row-5")).toEqual(["focus row-5", "row-5 at 4"]);
+    expect(await seen(page)).toEqual([STALE_VERSION]);
+  });
+}
+
+test("a refresh from before the change does not make held rows an answer", async ({ page }) => {
+  const fixture = await openList(page);
+  await watch(page);
+  await freeze(page, "/");
+  await fixture.admin("move", { from: 1500, to: 10 });
+  await showStaleRow(page, fixture, 900);
+  await expect.poll(() => seen(page)).toEqual([STALE_VERSION]);
+  await showStaleRow(page, fixture, 1);
+  await fixture.refresh();
+  expect(await revealLog(page, "row-5")).toEqual(["null"]);
 });
 
 test("a reveal resolves null when the refresh does not help", async ({ page }) => {
