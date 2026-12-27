@@ -27,6 +27,39 @@ form {
   gap: 1rem;
 }
 
+/* The panel: below the list, or beside it where there is room. */
+#status dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 1rem;
+}
+
+#status dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 60rem) {
+  body:has(#status) {
+    max-width: 90rem;
+  }
+
+  .columns {
+    display: flex;
+    align-items: start;
+    gap: 2rem;
+  }
+
+  main {
+    flex: 1;
+    min-width: 0;
+  }
+
+  #status {
+    width: 18rem;
+  }
+}
+
 turbo-virtual-list {
   display: block;
   height: 600px;

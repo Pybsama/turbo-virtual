@@ -3,6 +3,7 @@ import {
   test,
   type APIRequestContext,
   type APIResponse,
+  type Locator,
   type Page,
 } from "@playwright/test";
 import { place } from "../../test/browser/helpers.ts";
@@ -273,4 +274,85 @@ test("go to a message says nothing of an earlier try", async ({ page }) => {
   release();
   await expect(page.locator("#msg_5000")).toBeFocused();
   await expect(page.locator("#go-to-status")).toBeEmpty();
+});
+
+/** One value, or one list, of the status panel. */
+function status(page: Page, name: string): Locator {
+  return page.locator(`#status [data-status="${name}"]`);
+}
+
+test("the status panel follows the list", async ({ page }) => {
+  const found = complaints(page);
+  await page.goto("/basic");
+  const list = page.locator("#list");
+
+  await expect(status(page, "total")).toHaveText("10000");
+  await expect(status(page, "version")).toHaveText((await list.getAttribute("version"))!);
+  await expect(status(page, "stale")).toHaveText("no");
+  await expect(status(page, "mounted")).toHaveText(/^[1-9]\d*$/);
+  expect(Number(await status(page, "mounted").textContent())).toBeLessThan(150);
+  await expect(status(page, "place")).toHaveText(/^msg_\d+ [+-]\d+ px$/);
+  const first = (await place(page))!.key;
+
+  await scrollFarDown(page);
+
+  // Both are read each time, as the place can still change by a pixel.
+  await expect
+    .poll(async () => {
+      const at = await list.evaluate(
+        (host) => (host as HTMLElement & { place: { key: string; offset: number } }).place,
+      );
+      const offset = Math.round(at.offset);
+      const expected = `${at.key} ${offset < 0 ? "-" : "+"}${Math.abs(offset)} px`;
+      return (await status(page, "place").textContent()) === expected;
+    })
+    .toBe(true);
+  await expect(status(page, "place")).not.toContainText(`${first} `);
+  await expect(page.getByRole("heading", { name: "Observed requests" })).toBeVisible();
+  await expect(
+    status(page, "requests")
+      .getByRole("listitem")
+      .filter({ hasText: /^offset [1-9]\d*$/ }),
+  ).not.toHaveCount(0);
+  expect(await status(page, "requests").getByRole("listitem").count()).toBeLessThanOrEqual(10);
+  expect(found).toEqual([]);
+});
+
+test("the status panel outlives a render and moves to the new list", async ({ page }) => {
+  await page.goto("/basic");
+  const events = status(page, "events").getByRole("listitem");
+
+  await page.evaluate(() => window.Turbo.visit(location.href, { action: "replace" }));
+  await expect(events.first()).toHaveText("render: morph");
+
+  // A visit to another URL brings a new body, and with it a new list element.
+  await page.evaluate(() => {
+    (window as Window & { old?: Element }).old = document.getElementById("list")!;
+    window.Turbo.visit("/basic?again");
+  });
+  await expect(events.first()).toHaveText("render: replace");
+  await expect(events).toHaveText(["render: replace", "render: morph"]);
+  expect(await page.evaluate(() => (window as Window & { old?: Element }).old!.isConnected)).toBe(
+    false,
+  );
+
+  await scrollFarDown(page);
+  await expect(status(page, "place")).toContainText((await place(page))!.key);
+});
+
+test("the status panel says when the list is out of date", async ({ page, request }) => {
+  await page.goto("/basic");
+  await expect(status(page, "stale")).toHaveText("no");
+  await request.post("/mailbox/reset", { headers: { accept: "application/json" } });
+
+  await page.locator("#list").evaluate((host) => (host.scrollTop = 50_000));
+  await expect(status(page, "stale")).toHaveText("yes");
+  await expect(status(page, "events").getByRole("listitem").first()).toHaveText("stale: version");
+});
+
+test("the status panel names a page of rows that failed", async ({ page }) => {
+  await page.goto("/basic");
+  await page.route("**/rows?*", (route) => route.abort());
+  await page.locator("#list").evaluate((host) => (host.scrollTop = 50_000));
+  await expect(status(page, "events").getByText(/^error at offset [1-9]\d*$/)).not.toHaveCount(0);
 });

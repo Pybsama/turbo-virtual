@@ -50,10 +50,33 @@ function link(href: string, text: string, current: string): string {
   return `<a href="${escape(href)}"${mark}>${escape(text)}</a>`;
 }
 
+// Filled by the script. Permanent, so that a render does not empty it again.
+const STATUS_PANEL = `<aside id="status" aria-labelledby="status-title" data-turbo-permanent>
+<h2 id="status-title">Status</h2>
+<dl>
+<dt>Rows in the DOM</dt>
+<dd data-status="mounted"></dd>
+<dt>Rows in the list</dt>
+<dd data-status="total"></dd>
+<dt>Place</dt>
+<dd data-status="place"></dd>
+<dt>Version</dt>
+<dd data-status="version"></dd>
+<dt>Out of date</dt>
+<dd data-status="stale"></dd>
+</dl>
+<h3>Observed requests</h3>
+<ol data-status="requests"></ol>
+<h3>Events</h3>
+<ol data-status="events"></ol>
+</aside>`;
+
 export function layout(options: {
   title: string;
   path: string;
   turbo?: boolean;
+  /** Whether the page has a list, for the status panel to report on. */
+  status?: boolean;
   body: string;
 }): string {
   const entry = options.turbo === false ? "/client/without-turbo.ts" : "/client/main.ts";
@@ -75,9 +98,12 @@ export function layout(options: {
 <nav aria-label="Scenarios">
 ${navigation}
 </nav>
+<div class="columns">
 <main>
 ${options.body}
 </main>
+${options.status ? STATUS_PANEL : ""}
+</div>
 </body>
 </html>
 `;
@@ -151,6 +177,7 @@ export function basicPage(): string {
   return layout({
     title: "Basic - turbo-virtual playground",
     path: "/basic",
+    status: true,
     body: `<h1>Basic</h1>
 <p>The mailbox has 10,000 messages, and only those near the view are in the DOM. Scroll, and the others arrive as pages of HTML. Or go straight to one by its id, from msg_1 to msg_10000.</p>
 <form id="go-to">

@@ -4,3 +4,6 @@ import "./playground.css";
 import "@hotwired/turbo";
 import "turbo-virtual";
 import "./go-to.ts";
+import { startStatus } from "./status.ts";
+
+startStatus();
