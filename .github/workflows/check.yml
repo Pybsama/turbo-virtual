@@ -66,7 +66,7 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps ${{ matrix.browser }}
       - run: npx playwright test --project=${{ matrix.browser }}
-      - uses: actions/upload-artifact@v4.6.2
+      - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:
           name: test-results-${{ matrix.browser }}
@@ -90,7 +90,7 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps ${{ matrix.browser }}
       - run: npx playwright test stale.spec --repeat-each=5 --project=${{ matrix.browser }}
-      - uses: actions/upload-artifact@v4.6.2
+      - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:
           name: test-results-repeat-${{ matrix.browser }}
