@@ -41,7 +41,7 @@ The package does not import Turbo. It uses `window.Turbo`, which Turbo sets itse
 ```html
 <turbo-virtual-list
   src="/inbox/rows"
-  keys='["card_12","card_7","card_31"]'
+  keys="card_12 card_7 card_31"
   version="9f2c"
   page-size="32"
   estimate="88"
@@ -72,7 +72,7 @@ turbo-virtual-list > ul {
 ```
 
 - The child with `data-turbo-virtual-list` is the list, and its children are the rows. Any tags except tables work where rows are direct children of the list: `ul > li`, `ol > li`, `div > article`.
-- A row's key is its `id`.
+- A row's key is its `id`. An HTML `id` cannot contain whitespace, so every valid `id` can stand in `keys`.
 - Render the first page of rows inline, or the last page with `anchor="end"`, so that the reader sees rows at once. Rows that are not inline are fetched from `src`.
 - The template is optional. Its first element stands in for a row that is still loading; the element sets its height. Without a template, an empty element with the rows' tag is used.
 - Other children of the element are yours, and Turbo morphs them as usual.
@@ -84,7 +84,7 @@ When something required is missing or malformed, the element says so on the cons
 | Attribute           | Default                                   | Meaning                                                                                                                                                                 |
 | ------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src`               | required                                  | URL that answers pages of rows. Another `src` is another list: it opens afresh, and the reader's place is not kept.                                                     |
-| `keys`              | required                                  | JSON array of the ids of all rows, in list order. Ids must be unique.                                                                                                   |
+| `keys`              | required                                  | Ids of all rows, in list order, separated by spaces. See [Keys](#keys).                                                                                                 |
 | `version`           | required                                  | Opaque token that changes when the order or the membership of the list changes.                                                                                         |
 | `page-size`         | `32`                                      | Rows per page. Must be the server's page size.                                                                                                                          |
 | `estimate`          | `88`                                      | Height in px assumed for a row that has not been measured.                                                                                                              |
@@ -95,6 +95,14 @@ When something required is missing or malformed, the element says so on the cons
 | `recover`           | off                                       | `auto` has the list refresh itself when it is out of date. Off, it only fires `turbo-virtual:stale`. See [When the list is out of date](#when-the-list-is-out-of-date). |
 
 Changes to `src`, `keys`, `version`, `pin` and `announce-position` take effect at once. `recover` is read when the list goes stale, and again when a refresh that had to wait is made. New `keys` or `version` count as a refresh, also when a script sets them. Set `page-size`, `estimate`, `anchor` and `scroller` in the server's markup; the element does not watch them.
+
+### Keys
+
+`keys` is a list of tokens separated by ASCII whitespace, like `class` and `rel`. In ERB, `keys="<%= ids.join(" ") %>"` is enough. The quotes of a JSON array would each have to be escaped as `&quot;`, which adds up in a list of thousands of ids.
+
+- Runs of whitespace, and whitespace at either end, do not matter. An empty value is an empty list; a missing attribute is an error.
+- A repeated id is an error. The platform's `DOMTokenList` would drop the repeat silently, but here it means a bug on the server.
+- A value that starts with `[` is taken for a JSON array, which is an error too, so the first id cannot start with that character.
 
 ## Server contract
 
@@ -197,7 +205,7 @@ const row = await list.reveal("card_31", { align: "center", focus: true });
 `source` takes an object with `load({ offset, limit, signal })`, which answers a promise of `{ rows: [{ key, html }], version }`:
 
 - `offset` is the index of the first row wanted, and `limit` is the list's `page-size`. `signal` is aborted when the page is no longer wanted. A rejected promise counts as a failure.
-- `key` is the row's `id`.
+- `key` is the row's `id`, without whitespace, as in the `keys` attribute.
 - `html` is the whole row element, with its own tag and that `id`. A page with a row that has no element, or another `id`, counts as a failure.
 - `version` is what the list's `version` attribute is for the same server state. A page with another version counts as stale. With `null`, as for a response without the header, only the rows are compared.
 - `rows` are in list order. A page with fewer rows than `limit` counts as stale, unless the list ends there.
