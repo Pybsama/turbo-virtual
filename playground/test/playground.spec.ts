@@ -70,7 +70,7 @@ test("the index lists the six scenarios, and the element is defined", async ({ p
 });
 
 // Later tasks add their page here.
-for (const path of ["/basic", "/live", "/frame"]) {
+for (const path of ["/basic", "/live", "/frame", "/stale"]) {
   test(`${path} windows its list`, async ({ page }) => {
     const found = complaints(page);
     await page.goto(path);
@@ -968,4 +968,156 @@ test("a reload that a later one replaces is not called a failure", async ({ page
   await expect(status(page, "total")).toHaveText("10002");
   await pause(page);
   await expect(page.locator("#change-status")).toBeEmpty();
+});
+
+test("a change whose answer is lost shows on /stale", async ({ page, request }) => {
+  await page.goto("/stale");
+  const list = page.locator("#list");
+  const version = (await list.getAttribute("version"))!;
+  await loseAnswer(page, "/mailbox/shuffle");
+  await page.getByRole("button", { name: "Change the list behind this page" }).click();
+  await expect(page.locator("#change-status")).toHaveText(RECONCILED);
+  const now = await order(request);
+  expect(now.version).not.toBe(version);
+  await expect(list).toHaveAttribute("keys", now.keys.join(" "));
+  await expect(list).toHaveAttribute("version", now.version);
+});
+
+test("an answer that comes after the reader has left is not for the next page", async ({
+  page,
+}) => {
+  await page.goto("/stale");
+  let release = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/mailbox/shuffle", async (route) => {
+    await released;
+    await route.continue();
+  });
+  const asked = page.waitForRequest("**/mailbox/shuffle");
+  await page.getByRole("button", { name: "Change the list behind this page" }).click();
+  const change = await asked;
+
+  await page.getByRole("link", { name: "In a Turbo Frame" }).click();
+  await expect(page).toHaveURL("/frame");
+  await expect(page.locator("turbo-frame#mailbox #list")).toBeAttached();
+  // Something for the line to say, which the late answer could clear.
+  await page.route("**/mailbox/add", (route) => route.fulfill({ status: 409 }));
+  await page.getByRole("button", { name: "Add a message" }).click();
+  const line = page.locator("#change-status");
+  await expect(line).toHaveText("The server did not make the change.");
+
+  const reloads: string[] = [];
+  page.on("request", (sent) => {
+    if (sent.url().endsWith("/frame/list")) reloads.push(sent.url());
+  });
+  release();
+  await (await change.response())!.finished();
+  await pause(page);
+  await expect(line).toHaveText("The server did not make the change.");
+  expect(reloads).toEqual([]);
+});
+
+test("a refresh that the reader leaves says nothing on the next page", async ({ page }) => {
+  await page.goto("/stale");
+  await loseAnswer(page, "/mailbox/shuffle");
+  // Never answered: the reader goes on before it is.
+  await page.route("**/stale", () => {});
+  const asked = page.waitForRequest("**/stale");
+  await page.getByRole("button", { name: "Change the list behind this page" }).click();
+  await asked;
+  await page.getByRole("link", { name: "In a Turbo Frame" }).click();
+  await expect(page.locator("turbo-frame#mailbox #list")).toBeAttached();
+  await pause(page);
+  await expect(page.locator("#change-status")).toBeEmpty();
+});
+
+/** Counts the `turbo-virtual:stale` events from now on, across renders of the page. */
+async function staleEvents(page: Page): Promise<() => Promise<number>> {
+  const seen = await page.evaluateHandle(() => {
+    const seen = { count: 0 };
+    document.addEventListener("turbo-virtual:stale", () => seen.count++);
+    return seen;
+  });
+  return async () => (await seen.jsonValue()).count;
+}
+
+/** Changes the list behind the page, and scrolls to rows that have not loaded. */
+async function goStale(page: Page): Promise<void> {
+  const answered = page.waitForResponse("**/mailbox/shuffle");
+  await page.getByRole("button", { name: "Change the list behind this page" }).click();
+  expect((await answered).status()).toBe(204);
+  await page.locator("#list").evaluate((host) => (host.scrollTop = 50_000));
+}
+
+test("by default the page is told once, and refreshes when asked", async ({ page, request }) => {
+  const found = complaints(page);
+  await page.goto("/stale");
+  const list = page.locator("#list");
+  const bar = page.locator("#stale-bar");
+  const note = page.locator("#stale-note");
+  const links = page.getByRole("navigation", { name: "Who refreshes" });
+  await expect(links.locator("[aria-current=page]")).toHaveText("You refresh");
+  await expect(list).not.toHaveAttribute("recover");
+  const events = await staleEvents(page);
+  const old = await list.getAttribute("version");
+
+  await goStale(page);
+
+  await expect(bar).toBeVisible();
+  await expect(bar).toContainText("This list has changed.");
+  await expect(note).toBeVisible();
+  await expect(status(page, "stale")).toHaveText("yes");
+  expect(await isStale(page)).toBe(true);
+  expect(await events()).toBe(1);
+  await expect(list).toHaveAttribute("version", old!);
+
+  const refresh = bar.getByRole("button", { name: "Refresh" });
+  expect(await renderAfter(page, () => refresh.click())).toBe("morph");
+
+  await expect.poll(() => isStale(page)).toBe(false);
+  await expect(bar).toBeHidden();
+  await expect(note).toBeHidden();
+  await expect(list).toHaveAttribute("version", (await order(request)).version);
+  await expect(status(page, "stale")).toHaveText("no");
+  await expect(page.locator("#rows > :not([id])")).toHaveCount(0);
+  expect(await events()).toBe(1);
+  expect(found).toEqual([]);
+});
+
+test("a keyboard reader who refreshes keeps a place in the page", async ({ page }) => {
+  await page.goto("/stale");
+  await goStale(page);
+  const refresh = page.locator("#stale-bar").getByRole("button", { name: "Refresh" });
+  await refresh.focus();
+  expect(await renderAfter(page, () => page.keyboard.press("Enter"))).toBe("morph");
+  await expect(page.locator("#stale-bar")).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Change the list behind this page" }),
+  ).toBeFocused();
+});
+
+test("with recover=auto the list refreshes by itself", async ({ page, request }) => {
+  const found = complaints(page);
+  await page.goto("/stale");
+  await page.getByRole("link", { name: "The element refreshes" }).click();
+  await expect(page).toHaveURL("/stale?recover=auto");
+  const list = page.locator("#list");
+  await expect(list).toHaveAttribute("recover", "auto");
+  await expect(page.locator("nav[aria-label='Who refreshes'] [aria-current=page]")).toHaveText(
+    "The element refreshes",
+  );
+  const events = await staleEvents(page);
+
+  await goStale(page);
+
+  await expect.poll(events).toBe(1);
+  await expect(list).toHaveAttribute("version", (await order(request)).version);
+  await expect.poll(() => isStale(page)).toBe(false);
+  await expect(list).toHaveAttribute("recover", "auto");
+  await expect(status(page, "events").getByText("render: morph")).toHaveCount(1);
+  await expect(status(page, "stale")).toHaveText("no");
+  await expect(page.locator("#stale-bar")).toBeHidden();
+  await expect(page.locator("#rows > :not([id])")).toHaveCount(0);
+  expect(await events()).toBe(1);
+  expect(found).toEqual([]);
 });

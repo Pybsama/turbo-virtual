@@ -149,24 +149,23 @@ export function rowsHtml(list: Mailbox, offset: number): string {
 /** What the URL of a page says about its list. */
 export interface ListSettings {
   announce?: boolean;
+  recover?: boolean;
 }
 
 /** Reads the settings that {@link listQuery} writes. */
 export function listSettings(query: URLSearchParams): ListSettings {
-  return { announce: query.get("announce") === "1" };
+  return { announce: query.get("announce") === "1", recover: query.get("recover") === "auto" };
 }
 
 /** The query of a URL whose list has these settings; empty when all are off. */
 export function listQuery(settings: ListSettings): string {
   const query = new URLSearchParams();
   if (settings.announce) query.set("announce", "1");
+  if (settings.recover) query.set("recover", "auto");
   return query.size > 0 ? `?${query}` : "";
 }
 
-export function listHtml(
-  name: ListName,
-  options: ListSettings & { anchor?: "end"; recover?: boolean } = {},
-): string {
+export function listHtml(name: ListName, options: ListSettings & { anchor?: "end" } = {}): string {
   const list = lists[name];
   // The rows the reader opens on are in the page; the rest come from `src`.
   const inline =
@@ -299,4 +298,30 @@ ${listHtml("mailbox", settings)}
 </body>
 </html>
 `;
+}
+
+export function stalePage(settings: ListSettings): string {
+  const url = (recover: boolean) => `/stale${listQuery({ ...settings, recover })}`;
+  const current = url(settings.recover === true);
+  return layout({
+    title: "Out of date - turbo-virtual playground",
+    path: "/stale",
+    status: true,
+    body: `<h1>Out of date</h1>
+<p>Change the list behind this page, as another tab would, and then scroll to rows that have not loaded. The rows that arrive belong to another version, so the list knows that it is out of date. It says so once, with the event <code>turbo-virtual:stale</code>, and somebody has to refresh it.</p>
+<nav aria-label="Who refreshes">
+${link(url(false), "You refresh", current)}
+${link(url(true), "The element refreshes", current)}
+</nav>
+<p id="stale-note" hidden>This list is out of date already. The other link opens the page again, with a list that is up to date.</p>
+<p>By default the application decides when to refresh: this page shows a bar with a button. With <code>recover="auto"</code> the element refreshes by itself, which is <a href="https://github.com/myabc/turbo-virtual#recoverauto">best effort</a>, as it cannot always tell what Turbo is doing.</p>
+<div class="changes">
+${fetchButton("/mailbox/shuffle", "Change the list behind this page")}
+</div>
+<p id="change-status" role="status"></p>
+<div class="stale" role="status">
+<div id="stale-bar" hidden>This list has changed. <button type="button">Refresh</button></div>
+</div>
+${listHtml("mailbox", settings)}`,
+  });
 }

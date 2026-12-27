@@ -9,6 +9,7 @@ import {
   listSettings,
   livePage,
   rowsHtml,
+  stalePage,
   type ListSettings,
 } from "./views.ts";
 
@@ -21,6 +22,7 @@ const PAGES = new Map<string, (settings: ListSettings, notice: string) => string
   ["/live", livePage],
   ["/frame", framePage],
   ["/frame/list", frameListPage],
+  ["/stale", stalePage],
 ]);
 
 /** How far away a message is moved. */

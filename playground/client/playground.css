@@ -39,6 +39,11 @@ form {
   min-height: 1.5em;
 }
 
+/* Room for the bar, so that it does not push the list down. */
+.stale {
+  min-height: 2.5rem;
+}
+
 /* The panel: below the list, or beside it where there is room. */
 #status dl {
   display: grid;

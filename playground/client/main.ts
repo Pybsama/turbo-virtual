@@ -5,6 +5,7 @@ import { config } from "@hotwired/turbo";
 import "turbo-virtual";
 import "./controls.ts";
 import "./go-to.ts";
+import { startStale } from "./stale.ts";
 import { startStatus } from "./status.ts";
 
 // By default Turbo disables a button while its form is submitted, and a disabled button
@@ -12,3 +13,4 @@ import { startStatus } from "./status.ts";
 config.forms.submitter = "aria-disabled";
 
 startStatus();
+startStale();

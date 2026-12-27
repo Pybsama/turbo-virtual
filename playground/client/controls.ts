@@ -28,6 +28,14 @@ document.addEventListener("click", (event) => {
   }, Number(button.dataset["submitAfter"]));
 });
 
+/** How a page without a frame gets the list that the server has now. */
+let bringList = async (): Promise<boolean> => false;
+
+/** Sets that. Each entry has its own way, as only one of them has Turbo. */
+export function setBringList(bring: () => Promise<boolean>): void {
+  bringList = bring;
+}
+
 document.addEventListener("click", async (event) => {
   const button = (event.target as Element).closest<HTMLButtonElement>("button[data-fetch]");
   if (!button) return;
@@ -45,8 +53,8 @@ document.addEventListener("click", async (event) => {
   }
   // The change may have been made, and a second try would then make another. So the reader
   // gets to see the list as it is, and is told so only once it is there.
-  if (frame && (await reload(frame)) && button.isConnected)
-    say(`${SAID.unknown} The list below shows what it has now.`);
+  const isCurrent = frame ? await reload(frame) : await bringList();
+  if (isCurrent && button.isConnected) say(`${SAID.unknown} The list below shows what it has now.`);
 });
 
 /** What became of a change: it is unknown when no answer came, as only that may be lost. */
