@@ -1,6 +1,14 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-element.ts";
-import { expectPlace, type Fixture, goTo, openList, rowRequests, showRow } from "./helpers.ts";
+import {
+  expectPlace,
+  type Fixture,
+  goTo,
+  type ListOptions,
+  openList,
+  rowRequests,
+  showRow,
+} from "./helpers.ts";
 
 /** An event of the element, as a listener on the document saw it. */
 interface Seen {
@@ -19,6 +27,8 @@ declare global {
     loads: number;
     /** How many of Turbo's requests have been canceled. */
     canceled: number;
+    /** How many visits Turbo has started. */
+    visits: number;
     /** Whether each form submission that has ended was a success. */
     submitted: boolean[];
     /** Confirms a form, or sends what answers it. */
@@ -27,6 +37,8 @@ declare global {
     answered: boolean;
     /** Elements that a refresh has to keep. */
     kept: Element[];
+    /** How many listeners tell the package what Turbo is doing. */
+    activityListeners: number;
   }
 }
 
@@ -46,6 +58,10 @@ test.afterEach(() => {
   expect(errors).toEqual([]);
 });
 
+/** Opens a list that refreshes itself when it is stale. */
+const openRecovering = (page: Page, options: ListOptions = {}) =>
+  openList(page, { ...options, recover: true });
+
 /** Records the element's events and Turbo's renders from now on. */
 const watch = (page: Page) =>
   page.evaluate(() => {
@@ -54,6 +70,8 @@ const watch = (page: Page) =>
     window.loads = 0;
     window.submitted = [];
     window.canceled = 0;
+    window.visits = 0;
+    document.addEventListener("turbo:visit", () => window.visits++);
     document.addEventListener("turbo:before-fetch-request", ({ detail }) => {
       detail.fetchOptions.signal!.addEventListener("abort", () => window.canceled++);
     });
@@ -97,7 +115,7 @@ const hostHtml = (page: Page) =>
   });
 
 test("a page with another version marks the list stale and reloads the frame", async ({ page }) => {
-  const fixture = await openList(page, { mode: "frame" });
+  const fixture = await openRecovering(page, { mode: "frame" });
   await watch(page);
   const requests = refreshRequests(page);
   const { version } = await fixture.admin("move", { from: 1500, to: 10 });
@@ -111,7 +129,7 @@ test("a page with another version marks the list stale and reloads the frame", a
 });
 
 test("without a reloadable frame the page is refreshed", async ({ page }) => {
-  const fixture = await openList(page);
+  const fixture = await openRecovering(page);
   await watch(page);
   const requests = refreshRequests(page);
   const { version } = await fixture.admin("move", { from: 1500, to: 10 });
@@ -126,7 +144,7 @@ test("without a reloadable frame the page is refreshed", async ({ page }) => {
 });
 
 test("a page with a base URL is refreshed by a morph", async ({ page }) => {
-  const fixture = await openList(page, { base: true });
+  const fixture = await openRecovering(page, { base: true });
   await goTo(page, "row-264", 30);
   await fixture.row("row-265").focus();
   await watch(page);
@@ -231,8 +249,122 @@ const submitForm = (
 
 const canceled = (page: Page) => page.evaluate(() => window.canceled);
 
-test("a stale list does not keep the reader from leaving", async ({ page }) => {
+const visits = (page: Page) => page.evaluate(() => window.visits);
+
+for (const mode of ["frame", "page"] as const) {
+  test(`a stale list only says so by default (${mode})`, async ({ page }) => {
+    const fixture = await openList(page, { mode });
+    await watch(page);
+    const requests = refreshRequests(page);
+    const version = (await fixture.list.getAttribute("version"))!;
+    await fixture.admin("move", { from: 1500, to: 10 });
+    await showStaleRow(page, fixture, 900);
+    await expect.poll(() => seen(page)).toEqual([STALE_VERSION]);
+    // More pages of the other version.
+    await showStaleRow(page, fixture, 600);
+    expect(await seen(page)).toEqual([STALE_VERSION]);
+    expect(requests).toEqual([]);
+    expect(await visits(page)).toBe(0);
+    await expect(fixture.list).toHaveAttribute("version", version);
+  });
+
+  test(`the application refreshes a stale list in place (${mode})`, async ({ page }) => {
+    const fixture = await openList(page, { mode });
+    await goTo(page, "row-264", 30);
+    await watch(page);
+    const requests = refreshRequests(page);
+    const version = await goStale(page, fixture);
+    expect(await visits(page)).toBe(0);
+    await fixture.refresh();
+    await expect(fixture.list).toHaveAttribute("version", version);
+    await expect(fixture.row("row-264")).toHaveAttribute("data-index", "264");
+    await expectPlace(page, "row-264", 30);
+    expect(requests).toEqual([mode === "frame" ? "/frame" : "/"]);
+    expect(await revealLog(page)).toEqual(["focus row-265", "row-265 at 265"]);
+    await goTo(page, "row-900");
+    await expect(text(fixture, "row-900")).toHaveText("cards row-900 rev 0");
+    expect(await seen(page)).toEqual([STALE_VERSION]);
+  });
+
+  test(`a reveal does not wait for a refresh by default (${mode})`, async ({ page }) => {
+    const fixture = await openList(page, { mode });
+    const requests = refreshRequests(page);
+    await fixture.admin("move", { from: 264, to: 270 });
+    expect(await revealLog(page)).toEqual(["stale", "null"]);
+    // The rows are shown all the same, but the next reveal does not trust them either.
+    await expect(text(fixture, "row-265")).toHaveText("cards row-265 rev 0");
+    expect(await revealLog(page)).toEqual(["null"]);
+    await expect(fixture.row("row-265")).not.toBeFocused();
+    expect(requests).toEqual([]);
+  });
+}
+
+test("a stale list says by default that a page has other rows", async ({ page }) => {
   const fixture = await openList(page);
+  await watch(page);
+  const requests = refreshRequests(page);
+  const { version } = await fixture.admin("remove", { id: "row-500" });
+  await fixture.list.evaluate((host, version) => host.setAttribute("version", version), version);
+  await showStaleRow(page, fixture, 900);
+  await expect.poll(() => seen(page)).toEqual([{ type: "turbo-virtual:stale", reason: "rows" }]);
+  await showStaleRow(page, fixture, 1200);
+  expect(requests).toEqual([]);
+  expect(await visits(page)).toBe(0);
+});
+
+const activityListeners = (page: Page) => page.evaluate(() => window.activityListeners);
+
+test("Turbo is not followed until a list is to refresh itself", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.activityListeners = 0;
+    const add = document.addEventListener;
+    document.addEventListener = function (this: Document, ...args: Parameters<typeof add>) {
+      // Turbo dispatches this one and does not listen for it.
+      if (args[0] === "turbo:before-fetch-response") window.activityListeners++;
+      return add.apply(this, args);
+    } as typeof add;
+  });
+  const fixture = await openList(page);
+  await fixture.admin("move", { from: 1500, to: 10 });
+  await showStaleRow(page, fixture, 900);
+  expect(await activityListeners(page)).toBe(0);
+  await fixture.list.evaluate((host) => host.setAttribute("recover", "auto"));
+  expect(await activityListeners(page)).toBe(1);
+});
+
+test("recover takes effect when a script sets it", async ({ page }) => {
+  const fixture = await openList(page);
+  await watch(page);
+  const requests = refreshRequests(page);
+  await fixture.list.evaluate((host) => host.setAttribute("recover", "auto"));
+  const { held, release } = await holdNext(page, "/submit");
+  await submitForm(page, "/submit");
+  await held;
+  const version = await goStale(page, fixture);
+  expect(requests).toEqual([]);
+  release();
+  await expect(fixture.list).toHaveAttribute("version", version);
+  expect(await page.evaluate(() => window.submitted)).toEqual([true]);
+  expect(requests).toEqual(["/"]);
+});
+
+test("a refresh that had to wait is not made once recover is gone", async ({ page }) => {
+  const fixture = await openRecovering(page);
+  await watch(page);
+  const requests = refreshRequests(page);
+  const { held, release } = await holdNext(page, "/submit");
+  await submitForm(page, "/submit");
+  await held;
+  await goStale(page, fixture);
+  await fixture.list.evaluate((host) => host.removeAttribute("recover"));
+  release();
+  await expect.poll(() => page.evaluate(() => window.submitted)).toEqual([true]);
+  await showStaleRow(page, fixture, 900);
+  expect(requests).toEqual([]);
+});
+
+test("a stale list does not keep the reader from leaving", async ({ page }) => {
+  const fixture = await openRecovering(page);
   await watch(page);
   const requests = refreshRequests(page);
   const { held, release } = await holdNext(page, "/other");
@@ -262,7 +394,7 @@ const leavers: Record<string, (page: Page) => Promise<void>> = {
 };
 for (const [name, ask] of Object.entries(leavers)) {
   test(`the answer to ${name} that is gone does not end a visit`, async ({ page }) => {
-    const fixture = await openList(page);
+    const fixture = await openRecovering(page);
     await watch(page);
     const requests = refreshRequests(page);
     const answer = await holdNext(page, "/submit");
@@ -288,7 +420,7 @@ for (const [name, ask] of Object.entries(leavers)) {
 }
 
 test("a stale list does not abort a form submission", async ({ page }) => {
-  const fixture = await openList(page);
+  const fixture = await openRecovering(page);
   await watch(page);
   const requests = refreshRequests(page);
   const { held, release } = await holdNext(page, "/submit");
@@ -301,7 +433,7 @@ test("a stale list does not abort a form submission", async ({ page }) => {
 });
 
 test("a refresh waits for a form submission that renders no page", async ({ page }) => {
-  const fixture = await openList(page);
+  const fixture = await openRecovering(page);
   await watch(page);
   const requests = refreshRequests(page);
   const { held, release } = await holdNext(page, "/submit");
@@ -318,7 +450,7 @@ test("a refresh waits for a form submission that renders no page", async ({ page
 });
 
 test("a form submission that brings the list up to date is enough", async ({ page }) => {
-  const fixture = await openList(page);
+  const fixture = await openRecovering(page);
   await watch(page);
   const requests = refreshRequests(page);
   const { pathname, search } = new URL(page.url());
@@ -340,7 +472,7 @@ for (const { name, built, pages } of [
   { name: "a newer response is enough", built: false, pages: ["/"] },
 ]) {
   test(`when the list goes stale during a refresh, ${name}`, async ({ page }) => {
-    const fixture = await openList(page);
+    const fixture = await openRecovering(page);
     await watch(page);
     const requests = refreshRequests(page);
     const { held, release } = await holdNext(page, "/", { built });
@@ -362,7 +494,7 @@ for (const { name, built, requested } of [
   { name: "a newer response is enough", built: false, requested: 1 },
 ]) {
   test(`when the list goes stale during a reload of its frame, ${name}`, async ({ page }) => {
-    const fixture = await openList(page, { mode: "frame" });
+    const fixture = await openRecovering(page, { mode: "frame" });
     await watch(page);
     const requests = refreshRequests(page);
     const { held, release } = await holdNext(page, "/frame", { built });
@@ -381,7 +513,7 @@ for (const { name, built, requested } of [
 }
 
 test("a refresh still comes when the reload it waited for fails", async ({ page }) => {
-  const fixture = await openList(page, { mode: "frame" });
+  const fixture = await openRecovering(page, { mode: "frame" });
   await watch(page);
   const requests = refreshRequests(page);
   let fail = () => {};
@@ -406,7 +538,7 @@ test("a refresh still comes when the reload it waited for fails", async ({ page 
 });
 
 test("a reveal resolves null when the reload of the frame fails", async ({ page }) => {
-  const { admin } = await openList(page, { mode: "frame" });
+  const { admin } = await openRecovering(page, { mode: "frame" });
   await page.route(
     (url) => url.pathname === "/frame",
     (route) => route.abort(),
@@ -419,7 +551,7 @@ test("a reveal resolves null when the reload of the frame fails", async ({ page 
 
 for (const answer of ["a stream", "its frame", "nothing"] as const) {
   test(`a refresh waits for a form in a frame, answered with ${answer}`, async ({ page }) => {
-    const fixture = await openList(page);
+    const fixture = await openRecovering(page);
     await watch(page);
     const requests = refreshRequests(page);
     if (answer !== "a stream") {
@@ -445,7 +577,7 @@ for (const answer of ["a stream", "its frame", "nothing"] as const) {
 }
 
 test("a list in a frame waits for a form submission", async ({ page }) => {
-  const fixture = await openList(page, { mode: "frame" });
+  const fixture = await openRecovering(page, { mode: "frame" });
   await watch(page);
   const requests = refreshRequests(page);
   const { held, release } = await holdNext(page, "/submit");
@@ -459,7 +591,7 @@ test("a list in a frame waits for a form submission", async ({ page }) => {
 });
 
 test("a refresh waits for the answer to a form, whatever else happens", async ({ page }) => {
-  const fixture = await openList(page);
+  const fixture = await openRecovering(page);
   await watch(page);
   const requests = refreshRequests(page);
   // The body stays open until then, so that the answer is not rendered.
@@ -512,7 +644,7 @@ test("a refresh waits for the answer to a form, whatever else happens", async ({
 });
 
 test("a refresh waits for an answer that has yet to be confirmed", async ({ page }) => {
-  const fixture = await openList(page);
+  const fixture = await openRecovering(page);
   await watch(page);
   const requests = refreshRequests(page);
   await page.evaluate(() => {
@@ -529,7 +661,7 @@ test("a refresh waits for an answer that has yet to be confirmed", async ({ page
 });
 
 test("a refresh waits after a dialog of the application's own is declined", async ({ page }) => {
-  const fixture = await openList(page);
+  const fixture = await openRecovering(page);
   await watch(page);
   const requests = refreshRequests(page);
   await page.evaluate(() => {
@@ -642,7 +774,7 @@ const quietEndings: Record<string, (page: Page) => Promise<void>> = {
 };
 for (const [name, end] of Object.entries(quietEndings)) {
   test(`a stale list is refreshed after ${name}`, async ({ page }) => {
-    const fixture = await openList(page);
+    const fixture = await openRecovering(page);
     await watch(page);
     await end(page);
     const version = await goStale(page, fixture);
@@ -652,7 +784,7 @@ for (const [name, end] of Object.entries(quietEndings)) {
 }
 
 test("a refresh that a form cancels is asked for again", async ({ page }) => {
-  const fixture = await openList(page);
+  const fixture = await openRecovering(page);
   await watch(page);
   const requests = refreshRequests(page);
   const { held } = await holdNext(page, "/");
@@ -669,7 +801,7 @@ test("a refresh that a form cancels is asked for again", async ({ page }) => {
 test("a refresh that the visit of a form in a frame cancels is asked for again", async ({
   page,
 }) => {
-  const fixture = await openList(page);
+  const fixture = await openRecovering(page);
   await watch(page);
   const original = page.url();
   // The visit takes the page to this path, which the refresh then requests.
@@ -734,7 +866,7 @@ const brokenOff: Record<
 };
 for (const [name, { mode, path, start }] of Object.entries(brokenOff)) {
   test(`a stale list is refreshed when the answer to ${name} breaks off`, async ({ page }) => {
-    const fixture = await openList(page, { mode });
+    const fixture = await openRecovering(page, { mode });
     await watch(page);
     await breakOffNext(page, path);
     await start(page);
@@ -753,7 +885,7 @@ const LOAD_PATIENCE = 61_000;
 
 test("a stale list is refreshed after a visit that is a download", async ({ page }) => {
   await page.clock.install();
-  const fixture = await openList(page);
+  const fixture = await openRecovering(page);
   await watch(page);
   const downloaded = page.waitForEvent("download");
   await page.evaluate(() => window.Turbo.visit("/export"));
@@ -771,7 +903,7 @@ test("a stale list is refreshed after a visit that is a download", async ({ page
 
 test("a stale list is refreshed when it is unclear whose answer has come", async ({ page }) => {
   await page.clock.install();
-  const fixture = await openList(page);
+  const fixture = await openRecovering(page);
   await watch(page);
   const { held } = await holdNext(page, "/submit");
   await leavers["a link that Turbo prefetches"]!(page);
@@ -792,7 +924,7 @@ for (const signal of ["Turbo's signal", "a signal of its own"]) {
   test(`a stale list is refreshed after a failed visit that the application handles, with ${signal}`, async ({
     page,
   }) => {
-    const fixture = await openList(page);
+    const fixture = await openRecovering(page);
     await watch(page);
     if (signal === "a signal of its own") await replaceSignal(page);
     await page.route(
@@ -812,7 +944,7 @@ for (const signal of ["Turbo's signal", "a signal of its own"]) {
 
 test("a stale list is refreshed when Turbo fails to render a visit", async ({ page }) => {
   await page.clock.install();
-  const fixture = await openList(page);
+  const fixture = await openRecovering(page);
   await watch(page);
   await page.evaluate(() => {
     document.addEventListener(
@@ -834,7 +966,7 @@ test("a stale list is refreshed when Turbo fails to render a visit", async ({ pa
 });
 
 test("a refresh does not keep the reader from a page that Turbo cannot fetch", async ({ page }) => {
-  const fixture = await openList(page);
+  const fixture = await openRecovering(page);
   await watch(page);
   const requests = refreshRequests(page);
   let fail = () => {};
@@ -859,7 +991,7 @@ test("a refresh does not keep the reader from a page that Turbo cannot fetch", a
 });
 
 test("a refresh does not get in the way of a page with other assets", async ({ page }) => {
-  const fixture = await openList(page);
+  const fixture = await openRecovering(page);
   await page.evaluate(() => {
     const asset = document.createElement("meta");
     asset.name = "asset";
@@ -880,7 +1012,7 @@ test("a refresh does not get in the way of a page with other assets", async ({ p
 
 test("a reveal does not wait for a busy Turbo without end", async ({ page }) => {
   await page.clock.install();
-  const fixture = await openList(page);
+  const fixture = await openRecovering(page);
   await watch(page);
   const requests = refreshRequests(page);
   const { held, release } = await holdNext(page, "/other");
@@ -898,7 +1030,7 @@ test("a reveal does not wait for a busy Turbo without end", async ({ page }) => 
 });
 
 test("a refresh waits until a rejected form is rendered", async ({ page }) => {
-  const fixture = await openList(page);
+  const fixture = await openRecovering(page);
   await watch(page);
   const requests = refreshRequests(page);
   await freeze(page, "/submit", 422);
@@ -916,7 +1048,7 @@ test("a refresh waits until a rejected form is rendered", async ({ page }) => {
 });
 
 test("a refresh that had to wait is made once, even when it does not help", async ({ page }) => {
-  const fixture = await openList(page);
+  const fixture = await openRecovering(page);
   await watch(page);
   const requests = refreshRequests(page);
   await freeze(page, "/");
@@ -933,7 +1065,7 @@ test("a refresh that had to wait is made once, even when it does not help", asyn
 });
 
 test("a stale list in a frame does without Turbo", async ({ page }) => {
-  const fixture = await openList(page, { mode: "frame" });
+  const fixture = await openRecovering(page, { mode: "frame" });
   await watch(page);
   const requests = refreshRequests(page);
   // As when Turbo has not been loaded: the frame is an unknown element then.
@@ -950,7 +1082,7 @@ test("a stale list in a frame does without Turbo", async ({ page }) => {
 
 for (const mode of ["frame", "page"] as const) {
   test(`a canceled stale event does nothing further (${mode})`, async ({ page }) => {
-    const fixture = await openList(page, { mode });
+    const fixture = await openRecovering(page, { mode });
     await watch(page);
     await fixture.list.evaluate((host) => {
       host.addEventListener("turbo-virtual:stale", (event) => event.preventDefault());
@@ -983,7 +1115,7 @@ const revealLog = (page: Page) =>
 for (const mode of ["frame", "page"] as const) {
   // Both places are on the same page of rows.
   test(`a reveal on a stale list waits for the new order (${mode})`, async ({ page }) => {
-    const fixture = await openList(page, { mode });
+    const fixture = await openRecovering(page, { mode });
     await fixture.admin("move", { from: 264, to: 270 });
     expect(await revealLog(page)).toEqual(["stale", "focus row-265", "row-265 at 270"]);
     await expect(fixture.row("row-265")).toBeFocused();
@@ -992,20 +1124,20 @@ for (const mode of ["frame", "page"] as const) {
 }
 
 test("a reveal follows a row to another page of a stale list", async ({ page }) => {
-  const { admin } = await openList(page);
+  const { admin } = await openRecovering(page);
   await admin("move", { from: 264, to: 1000 });
   expect(await revealLog(page)).toEqual(["stale", "focus row-265", "row-265 at 1000"]);
   await expectPlace(page, "row-265", 0);
 });
 
 test("a reveal resolves null when the new order lacks the row", async ({ page }) => {
-  const { admin } = await openList(page);
+  const { admin } = await openRecovering(page);
   await admin("remove", { id: "row-265" });
   expect(await revealLog(page)).toEqual(["stale", "null"]);
 });
 
 test("a reveal resolves null when the stale event is canceled", async ({ page }) => {
-  const { admin, list, row } = await openList(page);
+  const { admin, list, row } = await openRecovering(page);
   await list.evaluate((host) => {
     host.addEventListener("turbo-virtual:stale", (event) => event.preventDefault());
   });
@@ -1018,14 +1150,14 @@ test("a reveal resolves null when the stale event is canceled", async ({ page })
 });
 
 test("a reveal resolves null when the refresh does not help", async ({ page }) => {
-  const { admin } = await openList(page);
+  const { admin } = await openRecovering(page);
   await freeze(page, "/");
   await admin("move", { from: 264, to: 270 });
   expect(await revealLog(page)).toEqual(["stale", "null"]);
 });
 
 test("a page with other rows marks the list stale", async ({ page }) => {
-  const fixture = await openList(page);
+  const fixture = await openRecovering(page);
   await watch(page);
   const { version } = await fixture.admin("remove", { id: "row-500" });
   // The new version with the old keys, so that only the rows can tell.
@@ -1042,7 +1174,7 @@ for (const { name, respond, rethrown } of [
 ]) {
   // In a frame: when a page refresh fails, Turbo loads the page anew.
   test(`a refresh that ${name} is not asked for again`, async ({ page }) => {
-    const fixture = await openList(page, { mode: "frame" });
+    const fixture = await openRecovering(page, { mode: "frame" });
     await watch(page);
     const requests = refreshRequests(page);
     await page.route((url) => url.pathname === "/frame", respond);
@@ -1060,7 +1192,7 @@ for (const { name, respond, rethrown } of [
 }
 
 test("a refresh that brings nothing new is not asked for again", async ({ page }) => {
-  const fixture = await openList(page, { mode: "frame" });
+  const fixture = await openRecovering(page, { mode: "frame" });
   await watch(page);
   const outdated = `<turbo-frame id="frame">${await hostHtml(page)}</turbo-frame>`;
   const requests = refreshRequests(page);
@@ -1078,7 +1210,7 @@ test("a refresh that brings nothing new is not asked for again", async ({ page }
 });
 
 test("a list that goes stale again after a resync says so again", async ({ page }) => {
-  const fixture = await openList(page);
+  const fixture = await openRecovering(page);
   await watch(page);
   const first = await fixture.admin("move", { from: 1500, to: 10 });
   await goTo(page, "row-900");

@@ -18,7 +18,7 @@ export interface LoadErrorDetail {
 /**
  * Says that the list is out of date.
  *
- * @returns False when a listener has canceled the refresh.
+ * @returns False when a listener has canceled the refresh that `recover="auto"` brings.
  */
 export function reportStale(host: HTMLElement, detail: StaleDetail): boolean {
   return host.dispatchEvent(

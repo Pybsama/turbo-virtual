@@ -23,8 +23,14 @@ const DEFAULT_PIN = ":focus-within, [data-turbo-virtual-pin]";
  * `<turbo-virtual-list>`: windows the rows of a server-rendered list, and keeps the
  * reader's place when Turbo refreshes it by morphing. Only rows near the viewport are in
  * the DOM; the rest are fetched in pages. The attributes `src`, `keys` and `version` are
- * required; `page-size`, `estimate`, `anchor`, `scroller`, `pin` and `announce-position`
- * are optional.
+ * required; `page-size`, `estimate`, `anchor`, `scroller`, `pin`, `announce-position` and
+ * `recover` are optional.
+ *
+ * When a page of rows shows that the list is out of date, it fires `turbo-virtual:stale`,
+ * and leaves the refresh to the application. With `recover="auto"` it also refreshes
+ * itself, unless a listener cancels the event: it reloads the closest `turbo-frame[src]`,
+ * or else makes a replace visit to the current URL. It waits for what it can tell that
+ * Turbo is doing, which is not everything; the README lists the limits.
  *
  * With the boolean attribute `announce-position`, off by default, rows get
  * `aria-setsize` and `aria-posinset`, and placeholders `aria-hidden="true"`. While on, it
@@ -32,7 +38,14 @@ const DEFAULT_PIN = ":focus-within, [data-turbo-virtual-pin]";
  * off removes them rather than restoring them. Not yet checked with a screen reader.
  */
 export class TurboVirtualListElement extends HTMLElement {
-  static observedAttributes: string[] = ["keys", "version", "src", "pin", "announce-position"];
+  static observedAttributes: string[] = [
+    "keys",
+    "version",
+    "src",
+    "pin",
+    "announce-position",
+    "recover",
+  ];
 
   #customSource: PageSource | null = null;
   #httpSource: PageSource | null = null;
@@ -100,6 +113,8 @@ export class TurboVirtualListElement extends HTMLElement {
    * row's page shows that the list is stale, the refresh comes first, and the answer is
    * by the new order: the row where it is now, or null when it is gone. Null too when
    * `turbo-virtual:stale` is canceled, or the refresh does not help or takes over 10 s.
+   * That is with `recover="auto"`. Without, null comes at once: call again after the
+   * application's own refresh.
    */
   reveal(key: string, options: RevealOptions = {}): Promise<HTMLElement | null> {
     if (!this.#running || !this.#keys.has(key)) return Promise.resolve(null);
@@ -148,7 +163,10 @@ export class TurboVirtualListElement extends HTMLElement {
   attributeChangedCallback(name: string): void {
     // Until then, connectedCallback is still to come and reads them all.
     if (!this.#connected) return;
-    if (name === "keys" || name === "version") this.#refreshStarting();
+    if (name === "recover") {
+      // Until then, #start is still to come and reads it.
+      if (this.#running) this.#staleList.recoverChanged();
+    } else if (name === "keys" || name === "version") this.#refreshStarting();
     else this.#queueUpdate();
   }
 
@@ -218,8 +236,14 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#keys = keys;
     this.#pins = new PinnedRows(list, pin);
     this.#httpSource = src;
-    const staleList = (this.#staleList = new StaleList(this, () => this.#render()));
-    const pages = (this.#pages = new RowPages({
+    this.#running = new AbortController();
+    const { signal } = this.#running;
+    const staleList = (this.#staleList = new StaleList(this, {
+      isStale: () => this.#pages.isStale,
+      onGivenUp: () => this.#render(),
+      signal,
+    }));
+    this.#pages = new RowPages({
       source: { load: (request) => this.#loadPage(request) },
       pageSize: this.#number("page-size", 32),
       keys,
@@ -227,9 +251,7 @@ export class TurboVirtualListElement extends HTMLElement {
       onChange: () => this.#render(),
       onStale: (reason) => staleList.found({ reason }),
       onError: (offset, error) => reportLoadError(this, { offset, error }),
-    }));
-    this.#running = new AbortController();
-    const { signal } = this.#running;
+    });
     this.#position = new ReaderPosition({
       scroller,
       list,
@@ -255,10 +277,6 @@ export class TurboVirtualListElement extends HTMLElement {
       refreshList: (next) => {
         renderer.adoptAttributes(next);
         this.#refresh.receive([...next.children].map((row) => row.outerHTML));
-      },
-      idle: () => {
-        // A reveal may be waiting for a refresh that has not helped.
-        if (staleList.turboIdle(pages.isStale)) this.#render();
       },
     });
     signal.addEventListener("abort", disconnectTurbo);
@@ -465,7 +483,7 @@ export class TurboVirtualListElement extends HTMLElement {
     const previous = this.#keys;
     this.#keys = keys;
     this.#refresh.apply(keys, previous, version);
-    this.#staleList.refreshed(this.#pages.isStale);
+    this.#staleList.refreshed();
     // A morph of the host has removed it.
     this.#turnOffScrollAnchoring();
     if (!this.#virtualizer) return;

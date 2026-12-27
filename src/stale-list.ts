@@ -1,15 +1,27 @@
 import { reportStale, type StaleDetail } from "./events.ts";
-import { requestRefresh } from "./turbo-adapter.ts";
+import { onTurboIdle, requestRefresh } from "./turbo-adapter.ts";
 
 /** Ms after which nobody should wait for a refresh any longer. */
 const PATIENCE = 10_000;
 
+/** What {@link StaleList} needs to know, and whom it tells. */
+export interface StaleListOptions {
+  /** Whether the list is still out of date. */
+  isStale(): boolean;
+  /** Called when a refresh is no longer to be waited for. */
+  onGivenUp(): void;
+  /** Ends all listening. */
+  signal: AbortSignal;
+}
+
 /**
- * Has a list refreshed that is out of date: once, and not before Turbo is idle. A refresh
- * that something cancels does not count, unlike one that fails or does not help.
+ * Says that a list is out of date, and with `recover="auto"` on the host has it refreshed:
+ * once, and not before Turbo is idle. A refresh that something cancels does not count,
+ * unlike one that fails or does not help.
  */
 export class StaleList {
   readonly #host: HTMLElement;
+  readonly #options: StaleListOptions;
   /**
    * `undecided` while listeners can cancel it, `owed` while Turbo is too busy for it, and
    * the signal of its request from then until it is over.
@@ -18,13 +30,13 @@ export class StaleList {
 
   /** Whether the refresh takes so long that it may never come. */
   #isOverdue = false;
-  readonly #onOverdue: () => void;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  #isFollowingTurbo = false;
 
-  /** @param onOverdue - Called when a refresh is no longer to be waited for. */
-  constructor(host: HTMLElement, onOverdue: () => void) {
+  constructor(host: HTMLElement, options: StaleListOptions) {
     this.#host = host;
-    this.#onOverdue = onOverdue;
+    this.#options = options;
+    this.recoverChanged();
   }
 
   /** Whether a refresh is to come soon for the list being out of date. */
@@ -32,37 +44,40 @@ export class StaleList {
     return this.#refresh !== "none" && !this.#isOverdue;
   }
 
-  /** Call when the list is found out of date. Refreshes it unless a listener cancels that. */
+  /**
+   * Call when `recover` changes. What Turbo is doing can only be told by following it from
+   * before, so that starts here and not when the list goes stale.
+   */
+  recoverChanged(): void {
+    if (!this.#recovers || this.#isFollowingTurbo) return;
+    this.#isFollowingTurbo = true;
+    onTurboIdle(this.#host, () => this.#turboIdle(), this.#options.signal);
+  }
+
+  /** Call when the list is found out of date. */
   found(detail: StaleDetail): void {
     this.#refresh = "undecided";
     this.#isOverdue = false;
     clearTimeout(this.#timer);
+    if (!reportStale(this.#host, detail) || !this.#recovers) {
+      this.#refresh = "none";
+      return;
+    }
     this.#timer = setTimeout(() => {
       this.#isOverdue = true;
-      this.#onOverdue();
+      this.#options.onGivenUp();
     }, PATIENCE);
-    if (reportStale(this.#host, detail)) this.#request();
-    else this.#refresh = "none";
+    this.#request();
   }
 
-  /**
-   * Call when a refresh has been applied, whoever asked for it, with whether the list is
-   * still out of date.
-   */
-  refreshed(isStale: boolean): void {
-    if (this.#isRequested && !(isStale && this.#isCanceled)) this.#refresh = "none";
+  /** Call when a refresh has been applied, whoever asked for it. */
+  refreshed(): void {
+    if (this.#isRequested && !(this.#options.isStale() && this.#isCanceled)) this.#refresh = "none";
   }
 
-  /**
-   * Call when Turbo has become idle, with whether the list is still out of date.
-   *
-   * @returns Whether a refresh was to come until now, and no longer is.
-   */
-  turboIdle(isStale: boolean): boolean {
-    if (this.#refresh === "none") return false;
-    if (isStale && (this.#refresh === "owed" || this.#isCanceled)) this.#request();
-    else this.#refresh = "none";
-    return this.#refresh === "none";
+  /** Whether the list is to refresh itself. Read each time, as it can change. */
+  get #recovers(): boolean {
+    return this.#host.getAttribute("recover") === "auto";
   }
 
   get #isRequested(): boolean {
@@ -71,6 +86,15 @@ export class StaleList {
 
   get #isCanceled(): boolean {
     return this.#refresh instanceof AbortSignal && this.#refresh.aborted;
+  }
+
+  #turboIdle(): void {
+    if (this.#refresh === "none") return;
+    const isWanted = this.#recovers && this.#options.isStale();
+    if (isWanted && (this.#refresh === "owed" || this.#isCanceled)) this.#request();
+    else this.#refresh = "none";
+    // A reveal may be waiting for a refresh that has not helped.
+    if (this.#refresh === "none") this.#options.onGivenUp();
   }
 
   #request(): void {

@@ -342,5 +342,10 @@ function confirmMethod(): unknown {
   return typeof Turbo === "undefined" ? undefined : Turbo.config.forms.confirm;
 }
 
-/** From the start, as a list can come with a visit that is still under way. */
-export const turboActivity = new TurboActivity();
+let activity: TurboActivity | undefined;
+
+/**
+ * What Turbo is busy with. Follows Turbo from the first call on, and until the page goes:
+ * a visit or a submission that is under way by then is not known.
+ */
+export const turboActivity = (): TurboActivity => (activity ??= new TurboActivity());

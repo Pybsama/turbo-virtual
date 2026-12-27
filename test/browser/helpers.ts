@@ -26,6 +26,8 @@ export interface ListOptions {
   tags?: [list: string, row: string];
   /** Sets `announce-position` on the lists. */
   announce?: boolean;
+  /** Sets `recover="auto"` on the lists. */
+  recover?: boolean;
   /** Loads the bundle as a classic script in the head, which runs before the body is parsed. */
   blocking?: boolean;
 }
@@ -58,6 +60,7 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
     base,
     tags,
     announce,
+    recover,
     blocking,
   } = options;
   const session = randomUUID();
@@ -78,6 +81,7 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
   if (tags) query.set("tags", tags.join(","));
   if (base) query.set("base", "1");
   if (announce) query.set("announce", "1");
+  if (recover) query.set("recover", "1");
   if (blocking) query.set("blocking", "1");
   await page.goto(`${base ? "/nested/list" : "/"}?${query}`);
   await page.waitForFunction(

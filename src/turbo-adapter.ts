@@ -8,13 +8,11 @@ export interface TurboCallbacks {
   refreshStarting(): void;
   /** The list element the server sent in this refresh, with its rows. */
   refreshList(next: Element): void;
-  /** Turbo has ended something, and nothing is left that a refresh would get in the way of. */
-  idle(): void;
 }
 
 /**
- * Reports Turbo's morph refreshes of `host`, and when Turbo has become idle. Keeps Turbo
- * from morphing `list` inside the host; the rest of the host is morphed as usual.
+ * Reports Turbo's morph refreshes of `host`. Keeps Turbo from morphing `list` inside the
+ * host; the rest of the host is morphed as usual.
  *
  * @returns A function that removes the listeners.
  */
@@ -40,13 +38,20 @@ export function connectTurbo(
     },
     { signal },
   );
-  turboActivity.onChange(() => {
+  return () => listening.abort();
+}
+
+/**
+ * Calls `idle` whenever Turbo has ended something, and nothing is left that a refresh of
+ * `host` would get in the way of. Has the package follow what Turbo does from now on.
+ */
+export function onTurboIdle(host: HTMLElement, idle: () => void, signal: AbortSignal): void {
+  turboActivity().onChange(() => {
     // Turbo still holds a visit when it says that the page has loaded.
     queueMicrotask(() => {
-      if (!signal.aborted && pageTurbo() && !isBusy(host)) callbacks.idle();
+      if (!signal.aborted && pageTurbo() && !isBusy(host)) idle();
     });
   }, signal);
-  return () => listening.abort();
 }
 
 /**
@@ -66,7 +71,7 @@ function reloadableFrame(host: HTMLElement): FrameElement | null {
 /** Whether a refresh of `host` would get in the way of something Turbo is doing. */
 function isBusy(host: HTMLElement): boolean {
   const frame = reloadableFrame(host);
-  return frame ? turboActivity.isFrameBusy(frame) : turboActivity.isPageBusy;
+  return frame ? turboActivity().isFrameBusy(frame) : turboActivity().isPageBusy;
 }
 
 /** Asks the server for a new `host`: through the closest frame that can reload, or else the page. */
@@ -77,10 +82,10 @@ export function requestRefresh(host: HTMLElement): RefreshRequest {
   if (isBusy(host)) return "busy";
   if (frame) {
     void frame.reload();
-    return turboActivity.frameSignal(frame) ?? "impossible";
+    return turboActivity().frameSignal(frame) ?? "impossible";
   }
   // Turbo takes a replace visit to the same path for a page refresh. Its own
   // `session.refresh` does nothing on a page with a `<base>`.
   Turbo!.visit(location.href, { action: "replace", shouldCacheSnapshot: false });
-  return turboActivity.visitSignal ?? "impossible";
+  return turboActivity().visitSignal ?? "impossible";
 }

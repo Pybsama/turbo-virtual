@@ -205,11 +205,7 @@ test("a reader who left the end of a thread is not taken back", async ({ page })
 });
 
 test("a missing row does not blank the rest of its page", async ({ page }) => {
-  const { admin, list, row } = await openList(page);
-  // Or a refresh would take the row out of the list.
-  await list.evaluate((host) => {
-    host.addEventListener("turbo-virtual:stale", (event) => event.preventDefault());
-  });
+  const { admin, row } = await openList(page);
   await admin("remove", { id: "row-500" });
   await showRow(page, 500);
   await expect(row("row-501").locator(".t")).toHaveText("cards row-501 rev 0");
