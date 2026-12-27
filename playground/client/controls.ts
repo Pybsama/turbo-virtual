@@ -28,6 +28,89 @@ document.addEventListener("click", (event) => {
   }, Number(button.dataset["submitAfter"]));
 });
 
+document.addEventListener("click", async (event) => {
+  const button = (event.target as Element).closest<HTMLButtonElement>("button[data-fetch]");
+  if (!button) return;
+  const outcome = await post(button.dataset["fetch"]!);
+  // The reader may have gone to another page, whose status line and frame are not for this.
+  if (!button.isConnected) return;
+  say(SAID[outcome]);
+  if (outcome === "refused") return;
+  const frame = document.querySelector<Frame>("turbo-frame#mailbox");
+  if (outcome === "made") {
+    // Where the list is not in a frame, the page goes on showing the old order.
+    const isCurrent = frame && (await reload(frame));
+    if (isCurrent === false && button.isConnected) say(NOT_SHOWN);
+    return;
+  }
+  // The change may have been made, and a second try would then make another. So the reader
+  // gets to see the list as it is, and is told so only once it is there.
+  if (frame && (await reload(frame)) && button.isConnected)
+    say(`${SAID.unknown} The list below shows what it has now.`);
+});
+
+/** What became of a change: it is unknown when no answer came, as only that may be lost. */
+type Outcome = "made" | "refused" | "unknown";
+
+const SAID: Record<Outcome, string> = {
+  made: "",
+  refused: "The server did not make the change.",
+  unknown: "No answer from the server.",
+};
+
+const NOT_SHOWN =
+  "The change was made, but the list could not be loaded. Reload the page to see it.";
+
+/** Asks the server for a change. */
+async function post(path: string): Promise<Outcome> {
+  try {
+    const headers = { Accept: "application/json" };
+    return (await fetch(path, { method: "POST", headers })).ok ? "made" : "refused";
+  } catch {
+    return "unknown";
+  }
+}
+
+type Frame = HTMLElement & { reload(): Promise<void> };
+
+/** Ends the wait for the reload before this one. */
+let endLast = () => {};
+
+/**
+ * Has the frame load its own URL again. It morphs what comes, as it has `refresh="morph"`:
+ * that is what keeps the reader's place. Answers whether the list came, or null when a
+ * later reload has replaced this one: that one then answers for the list.
+ */
+function reload(frame: Frame): Promise<boolean | null> {
+  // Turbo cancels a reload that is still under way, and its promise then never settles.
+  endLast();
+  return new Promise((resolve) => {
+    const listeners = new AbortController();
+    const { signal } = listeners;
+    const end = (hasCome: boolean | null) => {
+      listeners.abort();
+      resolve(hasCome);
+    };
+    endLast = () => end(null);
+    // Only this event says that the list came. The attribute `complete` does not, as Turbo
+    // sets it for an answer without the frame too.
+    frame.addEventListener("turbo:frame-render", () => end(true), { signal });
+    // For such an answer, an error page say, Turbo would put "Content missing" in place of
+    // the list. The old list is of more use.
+    frame.addEventListener("turbo:frame-missing", (event) => event.preventDefault(), { signal });
+    // The promise resolves also when nothing came, but after the event when the list did.
+    frame.reload().then(
+      () => end(false),
+      () => end(false),
+    );
+  });
+}
+
+function say(text: string): void {
+  const line = document.getElementById("change-status");
+  if (line) line.textContent = text;
+}
+
 /**
  * Writes the message at the top of the view into the form, and the version of the order
  * that the reader sees. Answers why not when there is none to act on.

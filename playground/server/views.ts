@@ -146,9 +146,26 @@ export function rowsHtml(list: Mailbox, offset: number): string {
   return list.page(offset).map(rowHtml).join("\n");
 }
 
+/** What the URL of a page says about its list. */
+export interface ListSettings {
+  announce?: boolean;
+}
+
+/** Reads the settings that {@link listQuery} writes. */
+export function listSettings(query: URLSearchParams): ListSettings {
+  return { announce: query.get("announce") === "1" };
+}
+
+/** The query of a URL whose list has these settings; empty when all are off. */
+export function listQuery(settings: ListSettings): string {
+  const query = new URLSearchParams();
+  if (settings.announce) query.set("announce", "1");
+  return query.size > 0 ? `?${query}` : "";
+}
+
 export function listHtml(
   name: ListName,
-  options: { anchor?: "end"; recover?: boolean; announce?: boolean } = {},
+  options: ListSettings & { anchor?: "end"; recover?: boolean } = {},
 ): string {
   const list = lists[name];
   // The rows the reader opens on are in the page; the rest come from `src`.
@@ -215,7 +232,7 @@ ${button}
 </form>`;
 }
 
-export function livePage(notice: string): string {
+export function livePage(_settings: ListSettings, notice: string): string {
   return layout({
     title: "Live changes - turbo-virtual playground",
     path: "/live",
@@ -242,4 +259,44 @@ ${changeForm("shuffle", "Change this list in 3 seconds", { after: 3000 })}
 </div>
 ${listHtml("mailbox")}`,
   });
+}
+
+/** A button for a change that a script sends, without leaving the page. */
+function fetchButton(path: string, label: string): string {
+  return `<button type="button" data-fetch="${escape(path)}">${escape(label)}</button>`;
+}
+
+export function framePage(settings: ListSettings): string {
+  // The request for the frame alone renders the list, so its URL carries the settings.
+  const src = `/frame/list${listQuery(settings)}`;
+  return layout({
+    title: "In a Turbo Frame - turbo-virtual playground",
+    path: "/frame",
+    status: true,
+    body: `<h1>In a Turbo Frame</h1>
+<p>The list is in a Turbo Frame that loads it from a URL of its own. Scroll to somewhere in the middle, then change the list. Each button has a script send the change and reload the frame. The rest of the page stays as it is, and with <code>refresh="morph"</code> on the frame the message at the top of the view stays there too.</p>
+<div class="changes">
+${fetchButton("/mailbox/add", "Add a message")}
+${fetchButton("/mailbox/shuffle", "Shuffle")}
+</div>
+<p id="change-status" role="status"></p>
+<turbo-frame id="mailbox" src="${escape(src)}" refresh="morph"></turbo-frame>`,
+  });
+}
+
+/** What the frame loads: a document with a frame of the same id, whose contents Turbo takes. */
+export function frameListPage(settings: ListSettings): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mailbox - turbo-virtual playground</title>
+</head>
+<body>
+<turbo-frame id="mailbox">
+${listHtml("mailbox", settings)}
+</turbo-frame>
+</body>
+</html>
+`;
 }

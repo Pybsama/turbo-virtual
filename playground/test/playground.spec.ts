@@ -70,7 +70,7 @@ test("the index lists the six scenarios, and the element is defined", async ({ p
 });
 
 // Later tasks add their page here.
-for (const path of ["/basic", "/live"]) {
+for (const path of ["/basic", "/live", "/frame"]) {
   test(`${path} windows its list`, async ({ page }) => {
     const found = complaints(page);
     await page.goto(path);
@@ -821,4 +821,151 @@ test("a change to a message empties its note once the note has no focus", async 
 
   // A message that did not change is left alone.
   await expect(other).toHaveValue("other");
+});
+
+test("a frame reload brings the new order and keeps the place", async ({ page }) => {
+  const found = complaints(page);
+  await page.goto("/frame");
+  const list = page.locator("turbo-frame#mailbox #list");
+  await expect(list).toBeAttached();
+  await goTo(page, "msg_4000", 30);
+  const version = (await list.getAttribute("version"))!;
+  const renders = status(page, "events").getByRole("listitem").filter({ hasText: "frame render" });
+  await expect(renders).toHaveCount(1);
+
+  await page.getByRole("button", { name: "Shuffle" }).click();
+
+  await expect(renders).toHaveCount(2);
+  await expect(list).not.toHaveAttribute("version", version);
+  await expect(page.locator("#rows > :not([id])")).toHaveCount(0);
+  await expectPlace(page, "msg_4000", 30);
+  expect(found).toEqual([]);
+});
+
+test("the frame hands the settings of the page to its list", async ({ request }) => {
+  const html = async (path: string) => (await request.get(path)).text();
+  expect(await html("/frame")).toContain('src="/frame/list"');
+  expect(await html("/frame?announce=1")).toContain('src="/frame/list?announce=1"');
+  expect(await html("/frame/list")).not.toContain("announce-position");
+  expect(await html("/frame/list?announce=1")).toContain("announce-position");
+});
+
+test("a change that the server refuses says so", async ({ page }) => {
+  await page.goto("/frame");
+  const line = page.getByRole("status");
+  const add = page.getByRole("button", { name: "Add a message" });
+  await page.route("**/mailbox/add", (route) => route.fulfill({ status: 409 }));
+  await add.click();
+  await expect(line).toHaveText("The server did not make the change.");
+
+  await page.unroute("**/mailbox/add");
+  await add.click();
+  await expect(status(page, "total")).toHaveText("10001");
+  await expect(line).toBeEmpty();
+});
+
+/** Waits long enough for the page to have acted on an answer. */
+async function pause(page: Page): Promise<void> {
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+}
+
+/** Lets the server make a change, and loses its answer on the way back. */
+async function loseAnswer(page: Page, path: string): Promise<void> {
+  await page.route(`**${path}`, async (route) => {
+    await route.fetch();
+    await route.abort();
+  });
+}
+
+const NO_ANSWER = "No answer from the server.";
+const RECONCILED = `${NO_ANSWER} The list below shows what it has now.`;
+
+test("a change whose answer is lost shows in the frame", async ({ page, request }) => {
+  await page.goto("/frame");
+  const list = page.locator("#list");
+  await expect(list).toBeAttached();
+  await loseAnswer(page, "/mailbox/add");
+  await page.getByRole("button", { name: "Add a message" }).click();
+  await expect(page.locator("#change-status")).toHaveText(RECONCILED);
+  const now = await order(request);
+  expect(now.keys).toHaveLength(10_001);
+  await expect(list).toHaveAttribute("keys", now.keys.join(" "));
+  await expect(list).toHaveAttribute("version", now.version);
+});
+
+test("a server that is gone leaves the list, and no claim about it", async ({ page }) => {
+  await page.goto("/frame");
+  const list = page.locator("#list");
+  const version = (await list.getAttribute("version"))!;
+  await page.route(/\/(mailbox\/add|frame\/list)$/, (route) => route.abort());
+  const failed = page.waitForEvent("requestfailed", (sent) => sent.url().endsWith("/frame/list"));
+  await page.getByRole("button", { name: "Add a message" }).click();
+  await failed;
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await expect(page.locator("#change-status")).toHaveText(NO_ANSWER);
+  await expect(list).toHaveAttribute("version", version);
+});
+
+const NOT_SHOWN =
+  "The change was made, but the list could not be loaded. Reload the page to see it.";
+
+test("a change that the frame could not load says so", async ({ page, request }) => {
+  await page.goto("/frame");
+  await expect(page.locator("#list")).toBeAttached();
+  await page.route("**/frame/list", (route) => route.abort(), { times: 1 });
+  const add = page.getByRole("button", { name: "Add a message" });
+  await add.click();
+  await expect(page.locator("#change-status")).toHaveText(NOT_SHOWN);
+  expect((await order(request)).keys).toHaveLength(10_001);
+  await expect(status(page, "total")).toHaveText("10000");
+
+  // The next change brings the list, and with it the one before.
+  await add.click();
+  await expect(status(page, "total")).toHaveText("10002");
+  await expect(page.locator("#change-status")).toBeEmpty();
+});
+
+for (const [answer, text] of [
+  ["lost", NO_ANSWER],
+  ["made", NOT_SHOWN],
+] as const) {
+  test(`an error page for the frame is not taken for the list: ${answer}`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto("/frame");
+    const list = page.locator("#list");
+    const version = (await list.getAttribute("version"))!;
+    if (answer === "lost") await loseAnswer(page, "/mailbox/add");
+    await page.route("**/frame/list", (route) =>
+      route.fulfill({ status: 500, contentType: "text/html", body: "<h1>Broken</h1>" }),
+    );
+    // Turbo sets this for an answer without the frame too.
+    const frame = page.locator("turbo-frame#mailbox");
+    await expect(frame).toHaveAttribute("complete");
+    const failed = page.waitForResponse("**/frame/list");
+    await page.getByRole("button", { name: "Add a message" }).click();
+    await (await failed).finished();
+    await expect(frame).toHaveAttribute("complete");
+    await pause(page);
+    await expect(page.locator("#change-status")).toHaveText(text);
+    // The old list is still there, and not Turbo's message or the error page.
+    await expect(list).toHaveAttribute("version", version);
+    await expect(page).toHaveURL("/frame");
+    expect(errors).toEqual([]);
+  });
+}
+
+test("a reload that a later one replaces is not called a failure", async ({ page }) => {
+  await page.goto("/frame");
+  await expect(page.locator("#list")).toBeAttached();
+  // Never answered: Turbo cancels it for the second.
+  await page.route("**/frame/list", () => {}, { times: 1 });
+  const add = page.getByRole("button", { name: "Add a message" });
+  const asked = page.waitForRequest("**/frame/list");
+  await add.click();
+  await asked;
+  await add.click();
+  await expect(status(page, "total")).toHaveText("10002");
+  await pause(page);
+  await expect(page.locator("#change-status")).toBeEmpty();
 });

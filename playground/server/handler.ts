@@ -1,15 +1,26 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { lists, PAGE_SIZE, type ListName, type Mailbox } from "./mailbox.ts";
 import { setNotice, takeNotice } from "./notice.ts";
-import { basicPage, indexPage, livePage, rowsHtml } from "./views.ts";
+import {
+  basicPage,
+  frameListPage,
+  framePage,
+  indexPage,
+  listSettings,
+  livePage,
+  rowsHtml,
+  type ListSettings,
+} from "./views.ts";
 
 /** A form of the playground is far smaller. */
 const BODY_LIMIT = 10_000;
 
-const PAGES = new Map<string, (notice: string) => string>([
+const PAGES = new Map<string, (settings: ListSettings, notice: string) => string>([
   ["/", indexPage],
   ["/basic", basicPage],
   ["/live", livePage],
+  ["/frame", framePage],
+  ["/frame/list", frameListPage],
 ]);
 
 /** How far away a message is moved. */
@@ -42,7 +53,7 @@ export function handler(
   if (request.method === "GET") {
     const page = PAGES.get(pathname);
     // Taken for every page, also one that does not show it: later it would mean nothing.
-    if (page) return html(response, 200, page(takeNotice()));
+    if (page) return html(response, 200, page(listSettings(searchParams), takeNotice()));
     if (pathname === "/rows") return rows(response, searchParams);
     if (pathname === "/order") return order(response, searchParams);
   }
