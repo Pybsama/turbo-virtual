@@ -157,9 +157,9 @@ ${items}
   });
 }
 
-// The average height of a row in a wide window (113 to 185 px by the lines of
+// The average height of a row in a wide window (117 to 189 px by the lines of
 // its body), so that the scrollbar is about right before rows are measured.
-const ESTIMATE = 150;
+const ESTIMATE = 153;
 
 export function rowHtml(message: Message): string {
   const unread = message.unread ? " unread" : "";
