@@ -271,7 +271,7 @@ test("new keys set by a script count as a refresh", async ({ page }) => {
       host.setAttribute("keys", keys);
       host.setAttribute("version", version);
     },
-    [JSON.stringify(keys), version] as const,
+    [keys.join(" "), version] as const,
   );
   await expect(fixture.row("row-267").locator(".t")).toHaveText("cards row-267 rev 1");
   await expect(fixture.row("row-265")).toHaveAttribute("data-index", "265");

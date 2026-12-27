@@ -52,6 +52,11 @@ describe("RowPages", () => {
     ["has a row too many", page("abc"), [["rows"]]],
     ["has its rows in another order", page("ba"), [["rows"]]],
     ["is empty", page(""), [["rows"]]],
+    [
+      "has a key with whitespace",
+      { rows: [{ key: "a b", html: '<li id="a b"></li>' }], version: "1" },
+      [["rows"]],
+    ],
   ])("checks a page that %s", async (_name, answer, reasons) => {
     const { load, onStale } = setup();
     await load(0, answer);

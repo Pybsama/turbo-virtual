@@ -152,9 +152,7 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
 
     async expectKeysMatchServer() {
       const { keys } = await admin("state");
-      await expect
-        .poll(async () => JSON.parse((await list.getAttribute("keys")) ?? "null") as unknown)
-        .toEqual(keys);
+      await expect.poll(() => list.getAttribute("keys")).toBe(keys.join(" "));
     },
   };
 }
@@ -184,7 +182,7 @@ function measure(page: Page, listId: string): Promise<Measurement> {
       top = box.getBoundingClientRect().top + box.clientTop;
       bottom = top + box.clientHeight;
     }
-    const keys = JSON.parse(host.getAttribute("keys") ?? "[]") as string[];
+    const keys = (host.getAttribute("keys") ?? "").split(" ");
     const list = host.querySelector(":scope > [data-turbo-virtual-list]")!;
     const rows = [...list.children].map((row) => {
       const rect = row.getBoundingClientRect();
@@ -313,7 +311,7 @@ export async function toEnd(page: Page, listId = "list"): Promise<void> {
           ? element.getBoundingClientRect().top + element.clientTop + element.clientHeight
           : window.innerHeight;
 
-        const keys = JSON.parse(host.getAttribute("keys") ?? "[]") as string[];
+        const keys = (host.getAttribute("keys") ?? "").split(" ");
         const list = host.querySelector(":scope > [data-turbo-virtual-list]")!;
         const last = document.getElementById(keys.at(-1) ?? "");
         const delta = (last ?? list).getBoundingClientRect().bottom - bottom;

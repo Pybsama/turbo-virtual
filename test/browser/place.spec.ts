@@ -209,8 +209,8 @@ const endings: Record<string, (host: TurboVirtualListElement) => void> = {
   "the list disconnects": (host) => host.remove(),
   "src changes": (host) => host.setAttribute("src", `${host.getAttribute("src")}&other=1`),
   "its key leaves the list": (host) => {
-    const keys = JSON.parse(host.getAttribute("keys")!) as string[];
-    host.setAttribute("keys", JSON.stringify(keys.filter((key) => key !== "row-900")));
+    const keys = host.getAttribute("keys")!.split(" ");
+    host.setAttribute("keys", keys.filter((key) => key !== "row-900").join(" "));
   },
 };
 for (const [name, end] of Object.entries(endings)) {

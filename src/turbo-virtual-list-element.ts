@@ -22,9 +22,9 @@ const DEFAULT_PIN = ":focus-within, [data-turbo-virtual-pin]";
 /**
  * `<turbo-virtual-list>`: windows the rows of a server-rendered list, and keeps the
  * reader's place when Turbo refreshes it by morphing. Only rows near the viewport are in
- * the DOM; the rest are fetched in pages. The attributes `src`, `keys` and `version` are
- * required; `page-size`, `estimate`, `anchor`, `scroller`, `pin`, `announce-position` and
- * `recover` are optional.
+ * the DOM; the rest are fetched in pages. The attributes `src`, `keys` (the ids of all
+ * rows, separated by spaces) and `version` are required; `page-size`, `estimate`, `anchor`,
+ * `scroller`, `pin`, `announce-position` and `recover` are optional.
  *
  * When a page of rows shows that the list is out of date, it fires `turbo-virtual:stale`,
  * and leaves the refresh to the application. With `recover="auto"` it also refreshes

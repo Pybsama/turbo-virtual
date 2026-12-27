@@ -25,10 +25,28 @@ describe("KeyList", () => {
     expect(new KeyList([]).survivor("c", abc)).toBeNull();
   });
 
-  test("parse rejects bad input", () => {
-    for (const bad of [null, "", "{", "{}", "[1]", '["a","a"]', '[""]']) {
-      expect(() => KeyList.parse(bad)).toThrow(TypeError);
-    }
-    expect(KeyList.parse('["a","b"]').keys).toEqual(["a", "b"]);
+  test.each([
+    ["keeps the order", "c a b", ["c", "a", "b"]],
+    ["splits on any ASCII whitespace", " \n a\tb\n\fc\r\nd  e ", ["a", "b", "c", "d", "e"]],
+    ["splits on nothing else", "a\u00a0b\vc d", ["a\u00a0b\vc", "d"]],
+    ["takes ids as they are", 'a,b "c" x[0]', ["a,b", '"c"', "x[0]"]],
+    ["reads an empty value as an empty list", "", []],
+    ["reads only whitespace as an empty list", " \t\n\f\r", []],
+  ])("parse %s", (_name, value, keys) => {
+    expect(KeyList.parse(value).keys).toEqual(keys);
+  });
+
+  test("parse rejects a repeated key", () => {
+    expect(() => KeyList.parse("a b a")).toThrow(new TypeError("Keys must be unique"));
+  });
+
+  test("parse rejects a missing attribute", () => {
+    expect(() => KeyList.parse(null)).toThrow(new TypeError("The keys attribute is required"));
+  });
+
+  test.each(["[]", '["a","b"]', ' [\n"a"\n]'])("parse rejects the JSON array %j", (value) => {
+    expect(() => KeyList.parse(value)).toThrow(
+      new TypeError("Keys must be ids separated by spaces, not a JSON array"),
+    );
   });
 });

@@ -339,8 +339,11 @@ test("a render measures each row once", async ({ page }) => {
 });
 
 const mistakes: Record<string, [Changes, error: string]> = {
-  "malformed keys": [{ attributes: { keys: "{" } }, "Keys must be a JSON array"],
-  "duplicate keys": [{ attributes: { keys: '["row-1","row-1"]' } }, "Keys must be unique"],
+  "keys as a JSON array": [
+    { attributes: { keys: '["row-1","row-2"]' } },
+    "Keys must be ids separated by spaces, not a JSON array",
+  ],
+  "duplicate keys": [{ attributes: { keys: "row-1 row-1" } }, "Keys must be unique"],
   "a row without id": [{ dropRowId: true }, "Every row needs an id"],
   "no src": [{ attributes: { src: null } }, "The src attribute is required"],
   "no version": [{ attributes: { version: null } }, "The version attribute is required"],
@@ -419,7 +422,7 @@ test("changed keys reorder the mounted rows", async ({ page }) => {
       host.setAttribute("keys", keys);
       host.setAttribute("version", version);
     },
-    [JSON.stringify(keys), version] as const,
+    [keys.join(" "), version] as const,
   );
   await expect
     .poll(async () => (await mountedKeys(page)).slice(0, 3))
