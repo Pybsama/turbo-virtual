@@ -3,5 +3,5 @@
   "categories": {
     "correctness": "error"
   },
-  "ignorePatterns": ["dist/**", "spike/**", ".superpowers/**"]
+  "ignorePatterns": ["dist/**"]
 }

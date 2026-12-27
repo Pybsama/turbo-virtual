@@ -2,7 +2,16 @@
   "name": "turbo-virtual",
   "version": "0.1.0",
   "description": "A custom element that windows long server-rendered lists under Hotwire Turbo",
+  "homepage": "https://github.com/myabc/turbo-virtual#readme",
+  "bugs": {
+    "url": "https://github.com/myabc/turbo-virtual/issues"
+  },
   "license": "MIT",
+  "author": "Alex Coles",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/myabc/turbo-virtual.git"
+  },
   "files": [
     "dist",
     "THIRD-PARTY-NOTICES.txt"
