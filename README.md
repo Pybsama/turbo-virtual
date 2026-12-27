@@ -6,15 +6,15 @@ Work in progress. Tested with Turbo 8.0.23 in Chromium, Firefox and WebKit.
 
 ## Install
 
-The package is not published. Install it from git:
-
 ```sh
-npm install git+ssh://git@github.com/myabc/turbo-virtual.git
+npm install turbo-virtual
 ```
 
-npm builds `dist/` during the install, which takes Node 24.2 or later.
+To use a version that is not released yet, install it from git or from a checkout. npm builds `dist/` during a git install, and `npm ci` does in a checkout; both take Node 24.2 or later.
 
-Or install it from a checkout. Run `npm ci` in the checkout first: it installs the build tools and builds `dist/`.
+```sh
+npm install github:myabc/turbo-virtual
+```
 
 ```sh
 npm ci --prefix ../turbo-virtual
