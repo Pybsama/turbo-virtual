@@ -1,8 +1,8 @@
 /** One row as the server rendered it. */
 export interface PageRow {
-  /** The row's `id`. */
+  /** The row's `id`. A page where it is not the `id` in `html` counts as a failure. */
   key: string;
-  /** The whole row element, with its own tag. */
+  /** The whole row element, with its own tag and `id`. */
   html: string;
 }
 

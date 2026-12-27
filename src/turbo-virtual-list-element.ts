@@ -287,9 +287,11 @@ export class TurboVirtualListElement extends HTMLElement {
 
   async #loadPage(...request: Parameters<PageSource["load"]>): Promise<Page> {
     const page = await this.source!.load(...request);
-    // From here on every row is taken to be one.
+    // From here on every row is taken to be one, and to be found by its key.
     for (const { key, html } of page.rows) {
-      if (!parseRow(html)) throw new TypeError(`Row "${key}" has no element`);
+      const row = parseRow(html);
+      if (!row) throw new TypeError(`Row "${key}" has no element`);
+      if (row.id !== key) throw new TypeError(`Row "${key}" has the id "${row.id}"`);
     }
     return page;
   }

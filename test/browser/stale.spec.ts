@@ -1147,8 +1147,15 @@ test("a failed page reports an error and can be retried", async ({ page }) => {
   expect(await seen(page)).toHaveLength(1);
 });
 
-for (const html of ["", "text only"]) {
-  test(`a page with a row that is no element has failed: "${html}"`, async ({ page }) => {
+/** HTML that a page source can give for row-4 and that is not that row, with the error. */
+const brokenRows: Record<string, [html: string, error: string]> = {
+  "with nothing in it": ["", 'Row "row-4" has no element'],
+  "that is no element": ["text only", 'Row "row-4" has no element'],
+  "with another id": [`<li id="other">Other</li>`, 'Row "row-4" has the id "other"'],
+  "without an id": ["<li>Other</li>", 'Row "row-4" has the id ""'],
+};
+for (const [name, [html, error]] of Object.entries(brokenRows)) {
+  test(`a page with a row ${name} has failed`, async ({ page }) => {
     const fixture = await openList(page);
     await watch(page);
     const reveal = () =>
@@ -1170,7 +1177,7 @@ for (const html of ["", "text only"]) {
     }, html);
     await expect
       .poll(() => seen(page))
-      .toEqual([{ type: "turbo-virtual:error", offset: 0, error: 'Row "row-4" has no element' }]);
+      .toEqual([{ type: "turbo-virtual:error", offset: 0, error }]);
     expect(await reveal()).toBe("row-912");
 
     await fixture.admin("bump", { id: "row-4" });
