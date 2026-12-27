@@ -3,6 +3,7 @@ import type {
   FrameElement,
   TurboBeforeFetchResponseEvent,
   TurboGlobal,
+  TurboGlobalEventHandlersEventMap,
 } from "@hotwired/turbo";
 
 /**
@@ -52,8 +53,11 @@ class TurboActivity {
 
   constructor() {
     // On the way down, before the application can stop an event.
-    const on: typeof document.addEventListener = (type: string, listener: EventListener) =>
-      document.addEventListener(type, listener, { capture: true });
+    // Typed by name, as the DOM's own type takes any string, and so a misspelled event.
+    const on = <Type extends keyof TurboGlobalEventHandlersEventMap>(
+      type: Type,
+      listener: (event: TurboGlobalEventHandlersEventMap[Type]) => void,
+    ): void => document.addEventListener(type, listener, { capture: true });
 
     on("turbo:before-fetch-request", ({ target, detail }) => {
       const signal = detail.fetchOptions.signal!;
