@@ -19,3 +19,55 @@ nav {
 nav a[aria-current="page"] {
   font-weight: bold;
 }
+
+form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 1rem;
+}
+
+turbo-virtual-list {
+  display: block;
+  height: 600px;
+  overflow-y: auto;
+  border: 1px solid GrayText;
+}
+
+turbo-virtual-list > .summary {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid GrayText;
+}
+
+turbo-virtual-list > ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* Borders and padding, never margins, between rows. */
+turbo-virtual-list > ul > li {
+  box-sizing: border-box;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid GrayText;
+}
+
+.message .subject,
+.message.unread .from {
+  font-weight: bold;
+}
+
+.message .star {
+  margin-left: 0.5rem;
+  color: GrayText;
+}
+
+.message .body {
+  white-space: pre-line;
+}
+
+.message input {
+  width: 100%;
+  box-sizing: border-box;
+}

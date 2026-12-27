@@ -1,3 +1,5 @@
+import { lists, PAGE_SIZE, type ListName, type Mailbox, type Message } from "./mailbox.ts";
+
 export const SCENARIOS = [
   {
     path: "/basic",
@@ -83,8 +85,7 @@ ${options.body}
 
 export function indexPage(): string {
   const items = SCENARIOS.map(
-    ({ path, title, summary }) =>
-      `<li><a href="${escape(path)}">${escape(title)}</a>: ${escape(summary)}</li>`,
+    ({ path, title, summary }) => `<li>${link(path, title, "/")}: ${escape(summary)}</li>`,
   ).join("\n");
   return layout({
     title: "turbo-virtual playground",
@@ -93,5 +94,75 @@ export function indexPage(): string {
 <ul>
 ${items}
 </ul>`,
+  });
+}
+
+// The average height of a row in a wide window (113 to 185 px by the lines of
+// its body), so that the scrollbar is about right before rows are measured.
+const ESTIMATE = 150;
+
+export function rowHtml(message: Message): string {
+  const unread = message.unread ? " unread" : "";
+  const star = message.starred ? '\n<span class="star">Starred</span>' : "";
+  // The element does not count a margin of the row itself, so the space around the text
+  // is padding. That also keeps any margin of an element in the row inside it. A morph
+  // that changes the row empties the note, as the field has no value here.
+  return `<li id="${escape(message.id)}" class="message${unread}" tabindex="-1">
+<div class="from">${escape(message.from)}${star}</div>
+<div class="subject">${escape(message.subject)}</div>
+<div class="body">${escape(message.body)}</div>
+<input aria-label="Note" placeholder="Note" autocomplete="off">
+</li>`;
+}
+
+export function rowsHtml(list: Mailbox, offset: number): string {
+  return list.page(offset).map(rowHtml).join("\n");
+}
+
+export function listHtml(
+  name: ListName,
+  options: { anchor?: "end"; recover?: boolean; announce?: boolean } = {},
+): string {
+  const list = lists[name];
+  // The rows the reader opens on are in the page; the rest come from `src`.
+  const inline =
+    options.anchor === "end" ? Math.floor(Math.max(0, list.size - 1) / PAGE_SIZE) * PAGE_SIZE : 0;
+  const attributes = [
+    `id="list"`,
+    `src="${escape(`/rows?list=${name}`)}"`,
+    `keys="${escape(list.keys.join(" "))}"`,
+    `version="${escape(list.version)}"`,
+    `page-size="${PAGE_SIZE}"`,
+    `estimate="${ESTIMATE}"`,
+    options.anchor === "end" && `anchor="end"`,
+    options.recover && `recover="auto"`,
+    options.announce && "announce-position",
+  ];
+  return `<turbo-virtual-list ${attributes.filter(Boolean).join(" ")}>
+<p class="summary">${list.size.toLocaleString("en-US")} messages</p>
+<ul id="rows" role="list" data-turbo-virtual-list>
+${rowsHtml(list, inline)}
+</ul>
+<template data-turbo-virtual-placeholder><li class="placeholder"></li></template>
+</turbo-virtual-list>`;
+}
+
+export function basicPage(): string {
+  return layout({
+    title: "Basic - turbo-virtual playground",
+    path: "/basic",
+    body: `<h1>Basic</h1>
+<p>The mailbox has 10,000 messages, and only those near the view are in the DOM. Scroll, and the others arrive as pages of HTML. Or go straight to one by its id, from msg_1 to msg_10000.</p>
+<form id="go-to">
+<label>Go to message <input name="key" placeholder="msg_5000" autocomplete="off" required></label>
+<label>Align <select name="align">
+<option>start</option>
+<option>center</option>
+<option>end</option>
+</select></label>
+<button>Go</button>
+</form>
+<p id="go-to-status" role="status"></p>
+${listHtml("mailbox")}`,
   });
 }
