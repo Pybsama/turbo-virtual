@@ -60,7 +60,7 @@ class TurboActivity {
     ): void => document.addEventListener(type, listener, { capture: true });
 
     on("turbo:before-fetch-request", ({ target, detail }) => {
-      const signal = detail.fetchOptions.signal!;
+      const signal = signalOf(detail);
       this.#requested(signal, target, detail);
       if (target instanceof HTMLFormElement) this.#submitting(target, signal);
       else if (isFrame(target)) this.#frameLoading(target, signal);
@@ -92,10 +92,10 @@ class TurboActivity {
       afterDispatch(() => event.defaultPrevented && end());
     });
     on("turbo:fetch-request-error", (event) => {
-      const { signal } = event.detail.request.fetchOptions;
+      const signal = signalOf(event.detail.request);
       this.#answeredFor(signal);
       this.#frameEnd(event.target)();
-      if (!signal || signal !== this.#visit?.signal) return;
+      if (signal !== this.#visit?.signal) return;
       const end = this.#visitEnd();
       // Or else Turbo has the browser load the page.
       afterDispatch(() => event.defaultPrevented && end());
@@ -133,12 +133,12 @@ class TurboActivity {
 
     // For a form that was gone before its request, as after a confirmation.
     on("turbo:submit-start", ({ detail: { formSubmission } }) => {
-      const signal = formSubmission.fetchRequest.fetchOptions.signal!;
+      const signal = signalOf(formSubmission.fetchRequest);
       if (!signal.aborted) this.#submitting(formSubmission.formElement, signal);
     });
     on("turbo:submit-end", ({ detail }) => {
       const { success, fetchResponse, formSubmission } = detail;
-      const signal = formSubmission.fetchRequest.fetchOptions.signal!;
+      const signal = signalOf(formSubmission.fetchRequest);
       this.#answeredFor(signal);
       // Not one that was canceled, which has ended already.
       if (!this.#submissions.delete(signal)) return;
@@ -310,6 +310,20 @@ class TurboActivity {
       this.#changed();
     };
   }
+}
+
+/** Of each request by its options, which stay the same object. */
+const signals = new WeakMap<object, AbortSignal>();
+
+/**
+ * The signal that Turbo gave a request, which also identifies it. The application can put
+ * another in its place while `turbo:before-fetch-request` is dispatched, so the first is
+ * remembered. Turbo gives every request one, though its types leave that open.
+ */
+function signalOf({ fetchOptions }: { fetchOptions: Pick<RequestInit, "signal"> }): AbortSignal {
+  const signal = signals.get(fetchOptions) ?? fetchOptions.signal!;
+  signals.set(fetchOptions, signal);
+  return signal;
 }
 
 /** Runs `action` when all listeners have seen the event that is being dispatched. */

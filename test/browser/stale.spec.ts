@@ -544,6 +544,18 @@ test("a refresh waits after a dialog of the application's own is declined", asyn
   expect(await page.evaluate(() => window.submitted)).toEqual([true]);
 });
 
+/** Has the application put a signal of its own in Turbo's next request. */
+const replaceSignal = (page: Page) =>
+  page.evaluate(() => {
+    document.addEventListener(
+      "turbo:before-fetch-request",
+      ({ detail }) => {
+        detail.fetchOptions.signal = AbortSignal.timeout(60_000);
+      },
+      { once: true },
+    );
+  });
+
 /** What leaves Turbo with nothing to do, without an event that says so. */
 const quietEndings: Record<string, (page: Page) => Promise<void>> = {
   "a declined form": async (page) => {
@@ -558,6 +570,11 @@ const quietEndings: Record<string, (page: Page) => Promise<void>> = {
       };
     });
     await submitForm(page, "/submit", { confirm: "Sure?", framed: true });
+    await expect.poll(() => page.evaluate(() => window.submitted)).toEqual([true]);
+  },
+  "a form with a signal of the application's own": async (page) => {
+    await replaceSignal(page);
+    await submitForm(page, "/submit");
     await expect.poll(() => page.evaluate(() => window.submitted)).toEqual([true]);
   },
   "a visit that a declined form has canceled": async (page) => {
@@ -754,24 +771,27 @@ test("a stale list is refreshed when it is unclear whose answer has come", async
   await expect(fixture.list).toHaveAttribute("version", version);
 });
 
-test("a stale list is refreshed after a failed visit that the application handles", async ({
-  page,
-}) => {
-  const fixture = await openList(page);
-  await watch(page);
-  await page.route(
-    (url) => url.pathname === "/other",
-    (route) => route.abort(),
-  );
-  await page.evaluate(() => {
-    document.addEventListener("turbo:fetch-request-error", (event) => event.preventDefault());
-    window.Turbo.visit("/other");
+for (const signal of ["Turbo's signal", "a signal of its own"]) {
+  test(`a stale list is refreshed after a failed visit that the application handles, with ${signal}`, async ({
+    page,
+  }) => {
+    const fixture = await openList(page);
+    await watch(page);
+    if (signal === "a signal of its own") await replaceSignal(page);
+    await page.route(
+      (url) => url.pathname === "/other",
+      (route) => route.abort(),
+    );
+    await page.evaluate(() => {
+      document.addEventListener("turbo:fetch-request-error", (event) => event.preventDefault());
+      window.Turbo.visit("/other");
+    });
+    await expect.poll(() => errors.length).toBe(1);
+    errors.length = 0;
+    const version = await goStale(page, fixture);
+    await expect(fixture.list).toHaveAttribute("version", version);
   });
-  await expect.poll(() => errors.length).toBe(1);
-  errors.length = 0;
-  const version = await goStale(page, fixture);
-  await expect(fixture.list).toHaveAttribute("version", version);
-});
+}
 
 test("a stale list is refreshed when Turbo fails to render a visit", async ({ page }) => {
   await page.clock.install();
