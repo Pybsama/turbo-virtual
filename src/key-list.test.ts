@@ -44,9 +44,8 @@ describe("KeyList", () => {
     expect(() => KeyList.parse(null)).toThrow(new TypeError("The keys attribute is required"));
   });
 
-  test.each(["[]", '["a","b"]', ' [\n"a"\n]'])("parse rejects the JSON array %j", (value) => {
-    expect(() => KeyList.parse(value)).toThrow(
-      new TypeError("Keys must be ids separated by spaces, not a JSON array"),
-    );
+  test("parse takes an id that starts with a bracket in any place", () => {
+    expect(KeyList.parse("a [draft]").keys).toEqual(["a", "[draft]"]);
+    expect(KeyList.parse("[draft] a").keys).toEqual(["[draft]", "a"]);
   });
 });

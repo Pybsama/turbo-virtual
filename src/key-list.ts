@@ -7,16 +7,13 @@ export class KeyList {
    * Reads a list from its attribute form: keys separated by ASCII whitespace, in list
    * order. An empty value is an empty list.
    *
-   * @throws TypeError when there is no value, when it is a JSON array, or when a key is
+   * @throws TypeError when there is no value, or when a key is
    * repeated. A `DOMTokenList` would drop the repeat, and with it the sign of a server bug.
    */
   static parse(value: string | null): KeyList {
     if (value === null) throw new TypeError("The keys attribute is required");
     // Not \s, which also matches characters that an id may contain.
     const keys = value.match(/[^\t\n\f\r ]+/g) ?? [];
-    if (keys[0]?.startsWith("[")) {
-      throw new TypeError("Keys must be ids separated by spaces, not a JSON array");
-    }
     const list = new KeyList(keys);
     if (list.#indexes.size !== list.size) throw new TypeError("Keys must be unique");
     return list;

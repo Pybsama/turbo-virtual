@@ -152,7 +152,9 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
 
     async expectKeysMatchServer() {
       const { keys } = await admin("state");
-      await expect.poll(() => list.getAttribute("keys")).toBe(keys.join(" "));
+      const tokens = async () =>
+        ((await list.getAttribute("keys")) ?? "").match(/[^\t\n\f\r ]+/g) ?? [];
+      await expect.poll(tokens).toEqual(keys);
     },
   };
 }

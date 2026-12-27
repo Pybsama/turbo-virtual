@@ -339,10 +339,6 @@ test("a render measures each row once", async ({ page }) => {
 });
 
 const mistakes: Record<string, [Changes, error: string]> = {
-  "keys as a JSON array": [
-    { attributes: { keys: '["row-1","row-2"]' } },
-    "Keys must be ids separated by spaces, not a JSON array",
-  ],
   "duplicate keys": [{ attributes: { keys: "row-1 row-1" } }, "Keys must be unique"],
   "a row without id": [{ dropRowId: true }, "Every row needs an id"],
   "no src": [{ attributes: { src: null } }, "The src attribute is required"],

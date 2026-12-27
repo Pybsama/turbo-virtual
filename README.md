@@ -102,7 +102,6 @@ Changes to `src`, `keys`, `version`, `pin` and `announce-position` take effect a
 
 - Runs of whitespace, and whitespace at either end, do not matter. An empty value is an empty list; a missing attribute is an error.
 - A repeated id is an error. The platform's `DOMTokenList` would drop the repeat silently, but here it means a bug on the server.
-- A value that starts with `[` is taken for a JSON array, which is an error too, so the first id cannot start with that character.
 
 ## Server contract
 
