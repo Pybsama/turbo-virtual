@@ -1,11 +1,24 @@
+import type { LoadErrorDetail, StaleDetail } from "./events.ts";
 import { TurboVirtualListElement } from "./turbo-virtual-list-element.ts";
 
 export { TurboVirtualListElement };
-export type { LoadErrorDetail, StaleDetail } from "./events.ts";
+export type { LoadErrorDetail, StaleDetail };
 export { HttpPageSource } from "./http-page-source.ts";
 export type { Page, PageRow, PageSource } from "./page-loader.ts";
 export type { Place } from "./place.ts";
 export type { RevealAlign, RevealOptions } from "./reveal.ts";
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "turbo-virtual-list": TurboVirtualListElement;
+  }
+
+  // They bubble, so this is also for listeners on the document or the window.
+  interface GlobalEventHandlersEventMap {
+    "turbo-virtual:stale": CustomEvent<StaleDetail>;
+    "turbo-virtual:error": CustomEvent<LoadErrorDetail>;
+  }
+}
 
 // Both builds, or one of them twice, can end up in a page.
 if (!customElements.get("turbo-virtual-list")) {

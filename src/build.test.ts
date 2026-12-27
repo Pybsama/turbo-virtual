@@ -56,6 +56,15 @@ test("the types cover the element and its page source", async () => {
   expect(types.replaceAll(lists, "")).not.toMatch(/\bexport\b/);
 });
 
+test("the types put the element and its events in the DOM's own maps", async () => {
+  const types = await read("index.d.ts");
+  expect(types).toContain("declare global");
+  expect(types).toMatch(/interface HTMLElementTagNameMap \{\s*"turbo-virtual-list":/);
+  expect(types).toMatch(
+    /interface GlobalEventHandlersEventMap \{\s*"turbo-virtual:stale":[^}]*"turbo-virtual:error":/,
+  );
+});
+
 test("the bundle carries the license of virtual-core, and so does the package", async () => {
   const license = await readFile(`${root}node_modules/@tanstack/virtual-core/LICENSE`, "utf8");
   expect(license).toContain("Tanner Linsley");

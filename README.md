@@ -184,7 +184,7 @@ list.source = {
 
 ### Exports
 
-The package exports the classes `TurboVirtualListElement` and `HttpPageSource`, and the types `RevealOptions`, `RevealAlign`, `Place`, `PageSource`, `Page`, `PageRow`, `StaleDetail` and `LoadErrorDetail`.
+The package exports the classes `TurboVirtualListElement` and `HttpPageSource`, and the types `RevealOptions`, `RevealAlign`, `Place`, `PageSource`, `Page`, `PageRow`, `StaleDetail` and `LoadErrorDetail`. Importing it also tells TypeScript what `querySelector("turbo-virtual-list")` finds, and what `event.detail` is for the events below.
 
 ## Events
 
