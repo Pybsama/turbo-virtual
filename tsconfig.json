@@ -12,5 +12,5 @@
     "moduleResolution": "bundler",
     "types": ["node"]
   },
-  "include": ["src", "test", "scripts", "*.config.ts"]
+  "include": ["src", "test", "scripts", "playground/test", "*.config.ts"]
 }

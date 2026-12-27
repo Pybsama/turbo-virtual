@@ -26,6 +26,26 @@ updates:
       # What is left changes nothing in the published package.
       - skip changeset
 
+  - package-ecosystem: npm
+    directory: /playground
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      playground:
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # The same version of Turbo as at the root, which is raised there on its
+      # own; follow it here by hand.
+      - dependency-name: "@hotwired/turbo"
+    labels:
+      - dependencies
+      # The playground is not published.
+      - skip changeset
+
   - package-ecosystem: github-actions
     directory: /
     schedule:

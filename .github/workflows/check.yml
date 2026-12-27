@@ -95,3 +95,30 @@ jobs:
           name: test-results-repeat-${{ matrix.browser }}
           path: test-results
           if-no-files-found: ignore
+
+  # The playground has dependencies of its own, and its test needs a server
+  # that the other tests do not.
+  playground:
+    name: Playground
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            playground/package-lock.json
+      - run: npm ci
+      - run: npm ci --prefix playground
+      - run: npx playwright install --with-deps chromium
+      - run: npm --prefix playground run typecheck
+      - run: npm run test:playground
+      - uses: actions/upload-artifact@v7.0.2
+        if: failure()
+        with:
+          name: test-results-playground
+          path: test-results
+          if-no-files-found: ignore
