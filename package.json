@@ -28,6 +28,9 @@
       "default": "./dist/turbo-virtual.bundle.js"
     }
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "node scripts/build.ts",
     "prepare": "npm run build",
@@ -37,12 +40,17 @@
     "typecheck": "tsc --noEmit",
     "test:unit": "vitest run",
     "test:browser": "playwright test",
-    "check": "npm run lint && npm run format:check && npm run typecheck && npm run build && npm run test:unit && npm run test:browser"
+    "check": "npm run lint && npm run format:check && npm run typecheck && npm run build && npm run test:unit && npm run test:browser",
+    "changeset": "changeset",
+    "changeset:version": "changeset version && npm install --package-lock-only",
+    "release": "npm run build && changeset publish"
   },
   "dependencies": {
     "@tanstack/virtual-core": "3.22.2"
   },
   "devDependencies": {
+    "@changesets/changelog-github": "^2.0.1",
+    "@changesets/cli": "^3.2.0",
     "@hotwired/turbo": "8.0.23",
     "@playwright/test": "^1.66.1",
     "@types/hotwired__turbo": "~8.0.17",

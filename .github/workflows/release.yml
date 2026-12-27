@@ -1,0 +1,38 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+  id-token: write # OIDC for npm trusted publishing
+
+concurrency: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  release:
+    name: Release pull request or publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Changelog entries name the commit that added each changeset.
+          fetch-depth: 0
+      # changeset publish runs npm, which trades the OIDC token with the
+      # registry (npm 11.5.1 or later, which Node 24 brings).
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - uses: changesets/action@v2
+        with:
+          pr-title: Release Tracking
+          version-script: npm run changeset:version
+          publish-script: npm run release
+        env:
+          # For @changesets/changelog-github; the action has its own input.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

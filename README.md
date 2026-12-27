@@ -297,6 +297,21 @@ npm run check
 
 `npm run check` lints, checks formatting and types, builds, and runs the unit and browser tests. For one browser test file, run `npm run test:browser -- refresh.spec --project=chromium`.
 
+## Releasing
+
+Releases go through [changesets](https://github.com/changesets/changesets):
+
+1. In a pull request that changes what the package does, run `npm run changeset` and commit the file that it writes.
+2. When that is merged to `main`, the Release workflow opens a pull request, "Release Tracking", with the new version and the changelog.
+3. When the release pull request is merged, the workflow publishes to npm and tags the release.
+
+Without changesets waiting, the workflow publishes the version in `package.json` if npm does not have it yet.
+
+Publishing takes two settings:
+
+- On npm, a trusted publisher for the package: GitHub Actions, repository `myabc/turbo-virtual`, workflow `release.yml`, with `npm publish` allowed. There is no npm token. npm takes a trusted publisher only for a package that exists, so the first version is published by hand.
+- On GitHub, under Settings > Actions > General, "Allow GitHub Actions to create and approve pull requests".
+
 ## License
 
 [MIT](LICENSE). `dist/turbo-virtual.bundle.js` includes `@tanstack/virtual-core`, also under the MIT license; see [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
