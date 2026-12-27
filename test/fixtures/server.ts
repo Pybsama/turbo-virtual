@@ -1,4 +1,4 @@
-// In-memory fixture server with real Turbo, for the browser tests.
+// In-memory fixture server with real Turbo, or none, for the browser tests.
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -240,7 +240,12 @@ ${body}
 const MODULE = `<script type="module" src="/turbo-virtual.js"></script>`;
 const CLASSIC = `<script src="/turbo-virtual-classic.js"></script>`;
 
-const headHtml = (script = MODULE): string => `<meta name="turbo-refresh-method" content="morph">
+const TURBO = `<script type="module" src="/turbo.js"></script>`;
+
+const headHtml = (
+  script = MODULE,
+  turbo = TURBO,
+): string => `<meta name="turbo-refresh-method" content="morph">
 <meta name="turbo-refresh-scroll" content="preserve">
 <style>
   body { font: 14px system-ui; margin: 1rem; }
@@ -252,7 +257,7 @@ const headHtml = (script = MODULE): string => `<meta name="turbo-refresh-method"
   .summary { margin: 0; padding: 8px 12px; background: #eef; }
   .footer { background: #fee; }
 </style>
-<script type="module" src="/turbo.js"></script>
+${turbo}
 ${script}`;
 
 function fixturePage(params: URLSearchParams): string {
@@ -262,7 +267,10 @@ function fixturePage(params: URLSearchParams): string {
     options.scroller === "shared" ? `<div id="scroller" class="scroller">${lists}</div>` : lists;
   // First, as it counts for the URLs after it.
   const base = params.has("base") ? `<base href="/">\n` : "";
-  const head = headHtml(params.has("blocking") ? CLASSIC : MODULE);
+  const head = headHtml(
+    params.has("blocking") ? CLASSIC : MODULE,
+    params.get("turbo") === "0" ? "" : TURBO,
+  );
   return documentHtml("turbo-virtual fixture", base + head, sections);
 }
 

@@ -30,6 +30,8 @@ export interface ListOptions {
   recover?: boolean;
   /** Loads the bundle as a classic script in the head, which runs before the body is parsed. */
   blocking?: boolean;
+  /** Whether the page loads Turbo. Default true; without it, `refresh` and `stream` do not work. */
+  turbo?: boolean;
 }
 
 export interface Fixture {
@@ -62,6 +64,7 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
     announce,
     recover,
     blocking,
+    turbo = true,
   } = options;
   const session = randomUUID();
 
@@ -83,13 +86,16 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
   if (announce) query.set("announce", "1");
   if (recover) query.set("recover", "1");
   if (blocking) query.set("blocking", "1");
+  if (!turbo) query.set("turbo", "0");
   await page.goto(`${base ? "/nested/list" : "/"}?${query}`);
   await page.waitForFunction(
-    () =>
-      window.Turbo !== undefined &&
+    (turbo) =>
       customElements.get("turbo-virtual-list") !== undefined &&
       // Frames load once on connect; until then the list is about to be replaced.
-      !document.querySelector("turbo-frame[src]:not([complete])"),
+      (!turbo ||
+        (window.Turbo !== undefined &&
+          !document.querySelector("turbo-frame[src]:not([complete])"))),
+    turbo,
   );
 
   const list = page.locator("#list");
