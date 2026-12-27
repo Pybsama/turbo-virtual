@@ -1,4 +1,4 @@
-import type { Page, PageSource } from "./page-loader.ts";
+import type { Page, PageRequest, PageSource } from "./page-loader.ts";
 
 /** Fetches pages of rows as HTML from a URL. */
 export class HttpPageSource implements PageSource {
@@ -11,11 +11,11 @@ export class HttpPageSource implements PageSource {
 
   /**
    * Requests the page starting at `offset`. The server decides its length, so
-   * `_limit` is not sent.
+   * `limit` is not sent.
    *
    * @throws Error when the response status is not a success.
    */
-  async load(offset: number, _limit: number, signal: AbortSignal): Promise<Page> {
+  async load({ offset, signal }: PageRequest): Promise<Page> {
     const url = new URL(this.#src);
     url.searchParams.set("offset", String(offset));
     const response = await fetch(url, { headers: { Accept: "text/html" }, signal });

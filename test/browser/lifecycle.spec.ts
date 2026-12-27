@@ -110,10 +110,10 @@ test("a page source of the application's stays when src changes", async ({ page 
     const { HttpPageSource } = (await import(bundle)) as typeof import("../../src/index.ts");
     const loaded: string[] = [];
     host.source = {
-      load(...request) {
+      load(request) {
         const src = host.getAttribute("src")!;
         loaded.push(src);
-        return new HttpPageSource(src).load(...request);
+        return new HttpPageSource(src).load(request);
       },
     };
     return { own: host.source, loaded };

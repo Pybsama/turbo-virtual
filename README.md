@@ -156,7 +156,7 @@ const row = await list.reveal("card_31", { align: "center", focus: true });
 
 ### A page source of your own
 
-`source` takes an object with `load(offset, limit, signal)`, which answers a promise of `{ rows: [{ key, html }], version }`:
+`source` takes an object with `load({ offset, limit, signal })`, which answers a promise of `{ rows: [{ key, html }], version }`:
 
 - `offset` is the index of the first row wanted, and `limit` is the list's `page-size`. `signal` is aborted when the page is no longer wanted. A rejected promise counts as a failure.
 - `key` is the row's `id`.
@@ -172,11 +172,11 @@ A source of your own stays in place when `src` changes: the list opens afresh, a
 import { HttpPageSource } from "turbo-virtual";
 
 list.source = {
-  async load(offset, limit, signal) {
+  async load(request) {
     // Read each time, as a refresh can change it.
     const http = new HttpPageSource(list.getAttribute("src"));
-    const page = await http.load(offset, limit, signal);
-    console.log(`${page.rows.length} rows from ${offset}`);
+    const page = await http.load(request);
+    console.log(`${page.rows.length} rows from ${request.offset}`);
     return page;
   },
 };
@@ -184,7 +184,7 @@ list.source = {
 
 ### Exports
 
-The package exports the classes `TurboVirtualListElement` and `HttpPageSource`, and the types `RevealOptions`, `RevealAlign`, `Place`, `PageSource`, `Page`, `PageRow`, `StaleDetail` and `LoadErrorDetail`. Importing it also tells TypeScript what `querySelector("turbo-virtual-list")` finds, and what `event.detail` is for the events below.
+The package exports the classes `TurboVirtualListElement` and `HttpPageSource`, and the types `RevealOptions`, `RevealAlign`, `Place`, `PageSource`, `PageRequest`, `Page`, `PageRow`, `StaleDetail` and `LoadErrorDetail`. Importing it also tells TypeScript what `querySelector("turbo-virtual-list")` finds, and what `event.detail` is for the events below.
 
 ## Events
 

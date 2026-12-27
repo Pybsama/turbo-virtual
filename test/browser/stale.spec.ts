@@ -1204,8 +1204,8 @@ for (const [name, [html, error]] of Object.entries(brokenRows)) {
       const original = host.source!;
       let isBroken = true;
       host.source = {
-        async load(...request) {
-          const page = await original.load(...request);
+        async load(request) {
+          const page = await original.load(request);
           if (isBroken) page.rows[3]!.html = html;
           isBroken = false;
           return page;

@@ -1,10 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
-import { PageLoader, type Page } from "./page-loader.ts";
+import { PageLoader, type Page, type PageRequest } from "./page-loader.ts";
 
-interface Request {
-  offset: number;
-  limit: number;
-  signal: AbortSignal;
+interface Request extends PageRequest {
   resolve(page: Page): void;
   reject(error: unknown): void;
 }
@@ -15,9 +12,9 @@ function setup() {
   const onError = vi.fn();
   const loader = new PageLoader({
     source: {
-      load: (offset, limit, signal) =>
+      load: (asked) =>
         new Promise<Page>((resolve, reject) => {
-          requests.push({ offset, limit, signal, resolve, reject });
+          requests.push({ ...asked, resolve, reject });
         }),
     },
     pageSize: 32,

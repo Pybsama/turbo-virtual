@@ -44,6 +44,7 @@ test("the types cover the element and its page source", async () => {
     "HttpPageSource",
     "LoadErrorDetail",
     "Page",
+    "PageRequest",
     "PageRow",
     "PageSource",
     "Place",

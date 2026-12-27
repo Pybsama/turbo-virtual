@@ -14,19 +14,26 @@ export interface Page {
   version: string | null;
 }
 
+/** What a {@link PageSource} is asked for. */
+export interface PageRequest {
+  /** Index of the first row; a multiple of `limit`. */
+  readonly offset: number;
+  /** Rows per page: the list's `page-size`. */
+  readonly limit: number;
+  /** Aborted when the page is no longer wanted. */
+  readonly signal: AbortSignal;
+}
+
 /** Where pages of rows come from. */
 export interface PageSource {
   /**
    * Fetches the rows from `offset` on. A page with fewer rows than `limit` counts as out
    * of date, unless the list ends there.
    *
-   * @param offset - Index of the first row; a multiple of `limit`.
-   * @param limit - Rows per page: the list's `page-size`.
-   * @param signal - Aborted when the page is no longer wanted.
    * @returns The page. A rejection counts as a failure, and is reported as
    * `turbo-virtual:error` unless the page is no longer wanted.
    */
-  load(offset: number, limit: number, signal: AbortSignal): Promise<Page>;
+  load(request: PageRequest): Promise<Page>;
 }
 
 /** Configuration of a {@link PageLoader}. */
@@ -106,7 +113,7 @@ export class PageLoader {
     this.#inFlight.set(offset, controller);
     let page: Page;
     try {
-      page = await source.load(offset, pageSize, controller.signal);
+      page = await source.load({ offset, limit: pageSize, signal: controller.signal });
     } catch (error) {
       if (this.#inFlight.get(offset) !== controller) return;
       this.#inFlight.delete(offset);

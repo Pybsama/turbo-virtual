@@ -1,13 +1,13 @@
 import { describe, expect, test, vi } from "vitest";
 import { KeyList } from "./key-list.ts";
-import type { Page } from "./page-loader.ts";
+import type { Page, PageRequest } from "./page-loader.ts";
 import { RowPages } from "./row-pages.ts";
 
 const PAGE_SIZE = 2;
 
 /** Pages of a list with keys a, b, c, d and version 1, whose source answers `answer`. */
 function setup() {
-  const answer = vi.fn<(offset: number) => Promise<Page>>();
+  const answer = vi.fn<(request: PageRequest) => Promise<Page>>();
   const onStale = vi.fn();
   const onChange = vi.fn();
   const pages = new RowPages({
