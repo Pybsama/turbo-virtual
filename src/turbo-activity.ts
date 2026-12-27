@@ -164,6 +164,7 @@ class TurboActivity {
       this.#answers.clear();
       this.#unconfirmed = null;
       this.#frames.clear();
+      this.#requests.clear();
       this.#changed();
     });
   }

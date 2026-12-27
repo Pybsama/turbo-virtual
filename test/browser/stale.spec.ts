@@ -556,6 +556,12 @@ const replaceSignal = (page: Page) =>
     );
   });
 
+/** Browsers under test do not keep pages, so this only says that one has been restored. */
+const returnFromCache = (page: Page) =>
+  page.evaluate(() =>
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })),
+  );
+
 /** What leaves Turbo with nothing to do, without an event that says so. */
 const quietEndings: Record<string, (page: Page) => Promise<void>> = {
   "a declined form": async (page) => {
@@ -618,10 +624,20 @@ const quietEndings: Record<string, (page: Page) => Promise<void>> = {
     const { held } = await holdNext(page, "/other");
     await page.evaluate(() => window.Turbo.visit("/other"));
     await held;
-    // Browsers under test do not keep pages.
-    await page.evaluate(() =>
-      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })),
-    );
+    await returnFromCache(page);
+  },
+  "a return from that cache with a form unanswered": async (page) => {
+    const { held } = await holdNext(page, "/submit");
+    await submitForm(page, "/submit", { framed: true });
+    await held;
+    await returnFromCache(page);
+    const answered = page.waitForResponse((response) => response.url().endsWith("/submit?visit=1"));
+    await page.evaluate(() => {
+      document.querySelector("#side")!.remove();
+      window.Turbo.visit("/submit?visit=1", { acceptsStreamResponse: true });
+    });
+    // The answer to the visit is not taken for one to the form.
+    await answered;
   },
 };
 for (const [name, end] of Object.entries(quietEndings)) {
