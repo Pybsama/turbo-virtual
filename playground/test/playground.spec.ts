@@ -6,7 +6,7 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
-import { place } from "../../test/browser/helpers.ts";
+import { expectPlace, goTo, place } from "../../test/browser/helpers.ts";
 
 const origin = "http://127.0.0.1:4610";
 
@@ -70,7 +70,7 @@ test("the index lists the six scenarios, and the element is defined", async ({ p
 });
 
 // Later tasks add their page here.
-for (const path of ["/basic"]) {
+for (const path of ["/basic", "/live"]) {
   test(`${path} windows its list`, async ({ page }) => {
     const found = complaints(page);
     await page.goto(path);
@@ -182,41 +182,43 @@ function postFrom(
   return request.post(path, { headers, form: {}, maxRedirects: 0 });
 }
 
-test("reset refuses a page of another site", async ({ request }) => {
-  const version = async () => {
-    const rows = await request.get("/rows?list=mailbox&offset=0");
-    return rows.headers()["x-turbo-virtual-version"];
-  };
-  const before = await version();
-  const foreign: Record<string, string>[] = [
-    { origin: "http://evil.example" },
-    { origin: "null" },
-    { origin: "https://127.0.0.1:4610" },
-    { origin: "http://127.0.0.1:4600" },
-    { origin: "http://localhost:4610" },
-    { "sec-fetch-site": "cross-site" },
-    { "sec-fetch-site": "same-site" },
-    // A name that the other site has pointed at this machine.
-    { host: "evil.example:4610", origin: "http://evil.example:4610" },
-  ];
-  for (const headers of foreign) {
-    const name = JSON.stringify(headers);
-    expect((await postFrom(request, "/mailbox/reset", headers)).status(), name).toBe(403);
-    expect(await version(), name).toBe(before);
-  }
+for (const path of ["/mailbox/reset", "/mailbox/shuffle"]) {
+  test(`${path} refuses a page of another site`, async ({ request }) => {
+    const version = async () => {
+      const rows = await request.get("/rows?list=mailbox&offset=0");
+      return rows.headers()["x-turbo-virtual-version"];
+    };
+    const before = await version();
+    const foreign: Record<string, string>[] = [
+      { origin: "http://evil.example" },
+      { origin: "null" },
+      { origin: "https://127.0.0.1:4610" },
+      { origin: "http://127.0.0.1:4600" },
+      { origin: "http://localhost:4610" },
+      { "sec-fetch-site": "cross-site" },
+      { "sec-fetch-site": "same-site" },
+      // A name that the other site has pointed at this machine.
+      { host: "evil.example:4610", origin: "http://evil.example:4610" },
+    ];
+    for (const headers of foreign) {
+      const name = JSON.stringify(headers);
+      expect((await postFrom(request, path, headers)).status(), name).toBe(403);
+      expect(await version(), name).toBe(before);
+    }
 
-  const own: Record<string, string>[] = [
-    {},
-    { origin },
-    { host: "localhost:4610", origin: "http://localhost:4610" },
-    { "sec-fetch-site": "same-origin" },
-    { "sec-fetch-site": "none" },
-  ];
-  for (const headers of own) {
-    const response = await postFrom(request, "/mailbox/reset", headers);
-    expect(response.status(), JSON.stringify(headers)).toBe(303);
-  }
-});
+    const own: Record<string, string>[] = [
+      {},
+      { origin },
+      { host: "localhost:4610", origin: "http://localhost:4610" },
+      { "sec-fetch-site": "same-origin" },
+      { "sec-fetch-site": "none" },
+    ];
+    for (const headers of own) {
+      const response = await postFrom(request, path, headers);
+      expect(response.status(), JSON.stringify(headers)).toBe(303);
+    }
+  });
+}
 
 test("a body that is too large is refused", async ({ request }) => {
   const response = await request.post("/mailbox/reset", {
@@ -355,4 +357,468 @@ test("the status panel names a page of rows that failed", async ({ page }) => {
   await page.route("**/rows?*", (route) => route.abort());
   await page.locator("#list").evaluate((host) => (host.scrollTop = 50_000));
   await expect(status(page, "events").getByText(/^error at offset [1-9]\d*$/)).not.toHaveCount(0);
+});
+
+/** The order the server has now. */
+async function order(request: APIRequestContext): Promise<{ keys: string[]; version: string }> {
+  const response = await request.get("/order?list=mailbox");
+  expect(response.status()).toBe(200);
+  const { keys, version } = (await response.json()) as { keys: string; version: string };
+  return { keys: keys.split(" "), version };
+}
+
+/** Sends a change as a script does, and answers the status. */
+async function change(
+  request: APIRequestContext,
+  name: string,
+  form: Record<string, string> = {},
+): Promise<number> {
+  const response = await request.post(`/mailbox/${name}`, {
+    headers: { accept: "application/json" },
+    form,
+  });
+  return response.status();
+}
+
+/** Runs `action`, and answers how Turbo made the render that follows. */
+async function renderAfter(page: Page, action: () => Promise<void>): Promise<string> {
+  type Rendered = Window & { rendered?: Promise<string> };
+  await page.evaluate(() => {
+    (window as Rendered).rendered = new Promise((resolve) => {
+      const listener = (event: Event) =>
+        resolve((event as CustomEvent<{ renderMethod: string }>).detail.renderMethod);
+      document.addEventListener("turbo:render", listener, { once: true });
+    });
+  });
+  await action();
+  return page.evaluate(() => (window as Rendered).rendered!);
+}
+
+/** The paths of the changes that the page asks the server for. */
+function changesFrom(page: Page): string[] {
+  const paths: string[] = [];
+  page.on("request", (sent) => {
+    if (sent.method() === "POST") paths.push(new URL(sent.url()).pathname);
+  });
+  return paths;
+}
+
+test("/order answers the order and its version", async ({ page, request }) => {
+  await page.goto("/live");
+  const response = await request.get("/order?list=mailbox");
+  expect(response.headers()["content-type"]).toBe("application/json");
+  const list = page.locator("#list");
+  expect(await response.json()).toEqual({
+    keys: await list.getAttribute("keys"),
+    version: await list.getAttribute("version"),
+  });
+  for (const query of ["", "?list=nope", "?list=toString"]) {
+    expect((await request.get(`/order${query}`)).status(), query).toBe(404);
+  }
+});
+
+test("a change on the server morphs, and the reader stays", async ({ page }) => {
+  const found = complaints(page);
+  // With a query, as only a redirect to the very same URL is morphed.
+  await page.goto("/live?a=1&b=%20");
+  await goTo(page, "msg_4000", 30);
+  const list = page.locator("#list");
+  const version = (await list.getAttribute("version"))!;
+  const keys = (await list.getAttribute("keys"))!.split(" ");
+
+  expect(await renderAfter(page, () => page.getByRole("button", { name: "Shuffle" }).click())).toBe(
+    "morph",
+  );
+
+  await expect(list).not.toHaveAttribute("version", version);
+  const shuffled = (await list.getAttribute("keys"))!.split(" ");
+  expect(shuffled).not.toEqual(keys);
+  expect(shuffled.toSorted()).toEqual(keys.toSorted());
+  // The rows around it are others, and could still push it away as they load.
+  await expect(page.locator("#rows > :not([id])")).toHaveCount(0);
+  await expectPlace(page, "msg_4000", 30);
+  await expect(page).toHaveURL("/live?a=1&b=%20");
+  expect(found).toEqual([]);
+});
+
+test("a button keeps the focus while the page morphs", async ({ page }) => {
+  await page.goto("/live");
+  const shuffle = page.getByRole("button", { name: "Shuffle" });
+  await shuffle.focus();
+  expect(await renderAfter(page, () => page.keyboard.press("Enter"))).toBe("morph");
+  await expect(shuffle).toBeFocused();
+});
+
+test("a star changes a row and not the version", async ({ page }) => {
+  await page.goto("/live");
+  await goTo(page, "msg_4000", 30);
+  const row = page.locator("#msg_4000");
+  const version = (await page.locator("#list").getAttribute("version"))!;
+  await expect(row).not.toHaveClass(/starred/);
+
+  const star = page.getByRole("button", { name: "Star the top message" });
+  expect(await renderAfter(page, () => star.click())).toBe("morph");
+
+  await expect(row).toHaveClass(/starred/);
+  await expect(row.locator(".subject")).toContainText("★");
+  await expect(page.locator("#list")).toHaveAttribute("version", version);
+  await expectPlace(page, "msg_4000", 30);
+});
+
+test("the buttons act on the row at the top of the view", async ({ page, request }) => {
+  await page.goto("/live");
+  await goTo(page, "msg_4000", 30);
+  const press = (name: string) =>
+    renderAfter(page, () => page.getByRole("button", { name }).click());
+
+  await press("Add a message");
+  expect((await order(request)).keys.indexOf("msg_4000")).toBe(4000);
+  await expectPlace(page, "msg_4000", 30);
+
+  await press("Remove the top message");
+  expect((await order(request)).keys).not.toContain("msg_4000");
+  await expect(page.locator("#msg_4000")).not.toBeAttached();
+
+  await goTo(page, "msg_5000", 30);
+  const { keys } = await order(request);
+  await press("Move the top message far away");
+  expect((await order(request)).keys.indexOf("msg_5000")).toBe(keys.indexOf("msg_5000") + 2000);
+  await expectPlace(page, "msg_5000", 30);
+});
+
+test("a button does not act on a row that has not loaded", async ({ page, request }) => {
+  await page.goto("/live");
+  const before = await order(request);
+  const changes = changesFrom(page);
+  let release = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/rows?*", async (route) => {
+    await released;
+    await route.continue();
+  });
+
+  await page.locator("#list").hover({ position: { x: 5, y: 300 } });
+  await page.mouse.wheel(0, 60_000);
+  await expect.poll(() => topIndex(page)).toBeGreaterThan(200);
+  const top = (await place(page))!.key;
+  await expect(page.locator(`[id="${top}"]`)).not.toBeAttached();
+
+  const line = page.getByRole("status");
+  const remove = page.getByRole("button", { name: "Remove the top message" });
+  await remove.click();
+  await expect(line).toHaveText("Wait for the rows to load.");
+  expect(changes).toEqual([]);
+  expect(await order(request)).toEqual(before);
+
+  release();
+  await expect(page.locator("#rows > :not([id])")).toHaveCount(0);
+  await renderAfter(page, () => remove.click());
+  await expect(line).toBeEmpty();
+  expect(changes).toEqual(["/mailbox/remove"]);
+  expect((await order(request)).keys).toHaveLength(before.keys.length - 1);
+});
+
+test("a button does not act on a list that is out of date", async ({ page, request }) => {
+  await page.goto("/live");
+  expect(await change(request, "shuffle")).toBe(204);
+  const before = await order(request);
+  const changes = changesFrom(page);
+  await page.locator("#list").evaluate((host) => (host.scrollTop = 50_000));
+  await expect(status(page, "stale")).toHaveText("yes");
+
+  const line = page.getByRole("status");
+  await page.getByRole("button", { name: "Remove the top message" }).click();
+  await expect(line).toHaveText("This list is out of date.");
+  expect(changes).toEqual([]);
+  expect(await order(request)).toEqual(before);
+
+  await renderAfter(page, () => page.getByRole("button", { name: "Add a message" }).click());
+  await expect(line).toBeEmpty();
+  await expect(status(page, "stale")).toHaveText("no");
+  expect(changes).toEqual(["/mailbox/add"]);
+});
+
+/** The HTML of one message, from the page of rows that has it now. */
+async function messageHtml(request: APIRequestContext, id: string): Promise<string> {
+  const index = (await order(request)).keys.indexOf(id);
+  const offset = index - (index % 32);
+  const rows = await (await request.get(`/rows?list=mailbox&offset=${offset}`)).text();
+  const html = rows.split("</li>").find((row) => row.includes(`<li id="${id}" `));
+  expect(html, id).toBeDefined();
+  return html!;
+}
+
+test("a change meant for an older order is refused", async ({ request }) => {
+  const old = await order(request);
+  const id = old.keys[0]!;
+  expect(await change(request, "shuffle")).toBe(204);
+  const now = await order(request);
+  // A star changes neither keys nor version, so the message itself has to be looked at, and
+  // after each try: a second one would take the star of the first away again.
+  const html = await messageHtml(request, id);
+  const refused: Record<string, string>[] = [
+    { id, version: old.version },
+    { id },
+    { id: "msg_0", version: now.version },
+    { version: now.version },
+  ];
+  for (const name of ["remove", "move", "star"]) {
+    for (const form of refused) {
+      const tried = `${name} ${JSON.stringify(form)}`;
+      expect(await change(request, name, form), tried).toBe(409);
+      expect(await order(request), tried).toEqual(now);
+      expect(await messageHtml(request, id), tried).toBe(html);
+    }
+  }
+  // A form is sent back all the same, to be shown the list as it is.
+  const form = await request.post("/mailbox/remove", {
+    headers: { referer: `${origin}/live?a=1` },
+    form: { id, version: old.version },
+    maxRedirects: 0,
+  });
+  expect(form.status()).toBe(303);
+  expect(form.headers()["location"]).toBe("/live?a=1");
+
+  expect(await order(request)).toEqual(now);
+  expect(await change(request, "shuffle", { list: "nope" })).toBe(404);
+});
+
+test("a change that is refused says so on the page that comes back", async ({ page, request }) => {
+  const other = await page.context().newPage();
+  await page.goto("/live?a=1");
+  await other.goto("/live");
+  await renderAfter(other, () => other.getByRole("button", { name: "Shuffle" }).click());
+  const now = await order(request);
+  const list = page.locator("#list");
+  // Nothing has told this page yet.
+  await expect(list).not.toHaveAttribute("version", now.version);
+  await expect(status(page, "stale")).toHaveText("no");
+
+  const line = page.locator("#change-status");
+  const remove = page.getByRole("button", { name: "Remove the top message" });
+  expect(await renderAfter(page, () => remove.click())).toBe("morph");
+  await expect(line).toHaveText("That change was not made: the list had changed. Try again.");
+  expect(await order(request)).toEqual(now);
+  await expect(list).toHaveAttribute("version", now.version);
+  await expect(list).toHaveAttribute("keys", now.keys.join(" "));
+  await expect(page).toHaveURL("/live?a=1");
+
+  // It is said once, and to nobody else.
+  await other.reload();
+  await expect(other.locator("#change-status")).toBeEmpty();
+  await expect(page.locator("#rows > :not([id])")).toHaveCount(0);
+  await renderAfter(page, () => remove.click());
+  await expect(line).toBeEmpty();
+  expect((await order(request)).keys).toHaveLength(now.keys.length - 1);
+});
+
+test("what a refused change left to say is gone after a reset", async ({ page, request }) => {
+  const refuse = () => request.post("/mailbox/remove", { form: { id: "msg_1" }, maxRedirects: 0 });
+  const line = page.locator("#change-status");
+  expect((await refuse()).status()).toBe(303);
+  await page.goto("/live");
+  await expect(line).toHaveText("That change was not made: the list had changed. Try again.");
+
+  expect((await refuse()).status()).toBe(303);
+  expect(await change(request, "reset")).toBe(204);
+  await page.goto("/live");
+  await expect(line).toBeEmpty();
+});
+
+test("a message moves 2,000 places on, or back near the end", async ({ request }) => {
+  const { keys, version } = await order(request);
+  expect(await change(request, "move", { id: keys[7999]!, version })).toBe(204);
+  let now = await order(request);
+  expect(now.keys.indexOf(keys[7999]!)).toBe(9999);
+
+  const id = now.keys[8000]!;
+  expect(await change(request, "move", { id, version: now.version })).toBe(204);
+  now = await order(request);
+  expect(now.keys.indexOf(id)).toBe(6000);
+});
+
+test("a note stays while its row has focus", async ({ page }) => {
+  await page.goto("/live");
+  await goTo(page, "msg_4000", 30);
+  const row = page.locator("#msg_4001");
+  const note = row.getByLabel("Note");
+  await note.click();
+  await page.keyboard.type("draft");
+
+  // The wheel, as a reader scrolls: it leaves the focus where it is.
+  await page.locator("#list").hover({ position: { x: 5, y: 300 } });
+  await expect
+    .poll(async () => {
+      const top = await topIndex(page);
+      if (top < 4200) await page.mouse.wheel(0, 20_000);
+      return top;
+    })
+    .toBeGreaterThanOrEqual(4200);
+  await expect(page.locator("#msg_4002")).not.toBeAttached();
+  await expect(row).toBeAttached();
+  await expect(row).not.toBeInViewport();
+
+  await expect
+    .poll(async () => {
+      const distance = await row.evaluate(
+        (row) =>
+          row.getBoundingClientRect().top -
+          document.getElementById("list")!.getBoundingClientRect().top,
+      );
+      const inView = distance >= 0 && distance < 400;
+      if (!inView) await page.mouse.wheel(0, distance - 200);
+      return inView;
+    })
+    .toBe(true);
+  await expect(page.locator("#msg_4002")).toBeAttached();
+  await expect(note).toHaveValue("draft");
+  await expect(note).toBeFocused();
+});
+
+/** Waits until the rows next to `row` are its neighbors in the list, and all rows have content. */
+async function expectLoadedAround(row: Locator): Promise<void> {
+  await expect
+    .poll(() =>
+      row.evaluate((row) => {
+        const index = (of: Element | null) => Number(of?.getAttribute("data-index") ?? NaN);
+        return (
+          index(row.previousElementSibling) === index(row) - 1 &&
+          index(row.nextElementSibling) === index(row) + 1 &&
+          !row.parentElement!.querySelector(":scope > :not([id])")
+        );
+      }),
+    )
+    .toBe(true);
+}
+
+test("a change that arrives while typing keeps the draft and the focus", async ({ page }) => {
+  // In real time: with Playwright's clock an animation frame can come before the event of
+  // a scroll, which no browser does, and the scroll is then undone.
+  await page.goto("/live");
+  await goTo(page, "msg_4000", 30);
+  const changes = changesFrom(page);
+  const list = page.locator("#list");
+  const version = (await list.getAttribute("version"))!;
+  const row = page.locator("#msg_4001");
+  const note = row.getByLabel("Note");
+  await note.click();
+  await page.keyboard.type("draft");
+
+  const later = page.getByRole("button", { name: "Change this list in 3 seconds" });
+  const render = await renderAfter(page, async () => {
+    await later.click();
+    // One change is on its way already.
+    await later.click();
+    await note.click();
+  });
+  expect(render).toBe("morph");
+
+  await expect(list).not.toHaveAttribute("version", version);
+  await expect(note).toHaveValue("draft");
+  await expect(note).toBeFocused();
+  await expect(note).not.toBeInViewport();
+  await page.keyboard.type(" more");
+  await expectLoadedAround(row);
+  // The rows that loaded can have pushed the note out of view again.
+  await page.keyboard.type("!");
+  await expect(note).toBeInViewport();
+  await expect(note).toHaveValue("draft more!");
+  await expect(note).toBeFocused();
+  // Longer than there was between the two clicks.
+  await page.waitForTimeout(1000);
+  expect(changes).toEqual(["/mailbox/shuffle"]);
+});
+
+// Records what the element does now, not what it should do. The row with the note is the
+// top row in view, so it should stay where it is as the rows above it mount. Yet the list
+// also scrolls by the change in height of the row below it, as if that were above the view.
+test("present behavior: rows that mount push the top row out of its place", async ({
+  page,
+  request,
+}) => {
+  await page.goto("/live");
+  await goTo(page, "msg_4000", 30);
+  const row = page.locator("#msg_4001");
+  const note = row.getByLabel("Note");
+  await note.click();
+  // The 42nd order after a reset puts the row where it takes this: the 5 rows above it
+  // are 60 px higher in all than the estimate, and the one below it is 36 px higher.
+  for (let i = 0; i < 42; i++) await request.post("/mailbox/shuffle", { maxRedirects: 0 });
+  await renderAfter(page, () =>
+    page.evaluate(() => window.Turbo.visit(location.href, { action: "replace" })),
+  );
+  await expect(row).toHaveAttribute("data-index", "1523");
+  await expect(page.locator("#rows > :not([id])")).toHaveCount(0);
+  await expect(note).not.toBeInViewport();
+
+  /** Types a key, for which the browser scrolls to the note, and answers where the row ends up. */
+  const topAfter = async (key: string) => {
+    await page.keyboard.type(key);
+    await expectLoadedAround(row);
+    return (await row.boundingBox())!.y;
+  };
+  const first = await topAfter("a");
+  await expect(note).not.toBeInViewport();
+  // All rows have been measured now, so this one stays where the browser puts it.
+  const second = await topAfter("b");
+  await expect(note).toBeInViewport();
+  // The scroller rounds to whole pixels.
+  expect(Math.abs(second - first - 36)).toBeLessThanOrEqual(1);
+  await expect(note).toHaveValue("ab");
+});
+
+// Records what the element does now, not what it should do. The message at the top of the
+// view has not moved, so the view should stay with it. This takes a row that has focus and
+// moves up, and a browser with moveBefore().
+test("present behavior: the view follows a row with focus that moves up", async ({
+  page,
+  request,
+}) => {
+  await page.goto("/live");
+  await goTo(page, "msg_8763", 30);
+  const row = page.locator("#msg_8764");
+  const note = row.getByLabel("Note");
+  await note.click();
+  const version = (await page.locator("#list").getAttribute("version"))!;
+  await request.post("/mailbox/move", { form: { id: "msg_8764", version }, maxRedirects: 0 });
+  await renderAfter(page, () =>
+    page.evaluate(() => window.Turbo.visit(location.href, { action: "replace" })),
+  );
+  await expect(row).toHaveAttribute("data-index", "6763");
+  await expectLoadedAround(row);
+  await expect(note).toBeInViewport();
+  await expect(page.locator("#msg_8763")).not.toBeAttached();
+});
+
+test("a change to a message empties its note once the note has no focus", async ({ page }) => {
+  await page.goto("/live");
+  await goTo(page, "msg_4000", 30);
+  const row = page.locator("#msg_4000");
+  const note = row.getByLabel("Note");
+  const other = page.locator("#msg_4001").getByLabel("Note");
+  await other.fill("other");
+
+  // The button takes the focus.
+  await note.fill("draft");
+  const star = page.getByRole("button", { name: "Star the top message" });
+  await renderAfter(page, () => star.click());
+  await expect(row).toHaveClass(/starred/);
+  await expect(note).toHaveValue("");
+
+  // The focus stays in the note, and the change waits until it leaves.
+  await note.fill("draft");
+  await renderAfter(page, () =>
+    page
+      .locator("form", { has: star })
+      .evaluate((form) => (form as HTMLFormElement).requestSubmit()),
+  );
+  await expect(page.locator("#rows > :not([id])")).toHaveCount(0);
+  await expect(note).toHaveValue("draft");
+  await expect(row).toHaveClass(/starred/);
+  await other.focus();
+  await expect(row).not.toHaveClass(/starred/);
+  await expect(note).toHaveValue("");
+
+  // A message that did not change is left alone.
+  await expect(other).toHaveValue("other");
 });

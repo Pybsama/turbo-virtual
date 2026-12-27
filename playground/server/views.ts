@@ -129,13 +129,14 @@ const ESTIMATE = 150;
 
 export function rowHtml(message: Message): string {
   const unread = message.unread ? " unread" : "";
-  const star = message.starred ? '\n<span class="star">Starred</span>' : "";
+  const starred = message.starred ? " starred" : "";
+  const star = message.starred ? '<span class="star" role="img" aria-label="Starred">★</span>' : "";
   // The element does not count a margin of the row itself, so the space around the text
   // is padding. That also keeps any margin of an element in the row inside it. A morph
   // that changes the row empties the note, as the field has no value here.
-  return `<li id="${escape(message.id)}" class="message${unread}" tabindex="-1">
-<div class="from">${escape(message.from)}${star}</div>
-<div class="subject">${escape(message.subject)}</div>
+  return `<li id="${escape(message.id)}" class="message${unread}${starred}" tabindex="-1">
+<div class="from">${escape(message.from)}</div>
+<div class="subject">${star}${escape(message.subject)}</div>
 <div class="body">${escape(message.body)}</div>
 <input aria-label="Note" placeholder="Note" autocomplete="off">
 </li>`;
@@ -190,6 +191,55 @@ export function basicPage(): string {
 <button>Go</button>
 </form>
 <p id="go-to-status" role="status"></p>
+${listHtml("mailbox")}`,
+  });
+}
+
+/** A form that changes the mailbox, with one button. */
+function changeForm(
+  action: string,
+  label: string,
+  options: { topMessage?: boolean; after?: number } = {},
+): string {
+  // The script fills these in as the form is submitted.
+  const target = options.topMessage
+    ? '\n<input type="hidden" name="id">\n<input type="hidden" name="version">'
+    : "";
+  const button =
+    options.after === undefined
+      ? `<button>${escape(label)}</button>`
+      : `<button type="button" data-submit-after="${options.after}">${escape(label)}</button>`;
+  return `<form method="post" action="/mailbox/${action}" data-change${options.topMessage ? " data-top-message" : ""}>
+<input type="hidden" name="list" value="mailbox">${target}
+${button}
+</form>`;
+}
+
+export function livePage(notice: string): string {
+  return layout({
+    title: "Live changes - turbo-virtual playground",
+    path: "/live",
+    status: true,
+    body: `<h1>Live changes</h1>
+<p>Scroll to somewhere in the middle, then change the list. Each button is a plain form: the server makes the change and redirects back to this page, and Turbo morphs it. The message at the top of the view stays there, unless you remove it; at the very start, the list stays at its start. When that message itself moves, the view goes with it, so the messages around it are others. The star button adds or removes a star, which changes a message but not the order, so the version stays the same.</p>
+<div class="changes">
+${changeForm("add", "Add a message")}
+${changeForm("remove", "Remove the top message", { topMessage: true })}
+${changeForm("move", "Move the top message far away", { topMessage: true })}
+${changeForm("star", "Star the top message", { topMessage: true })}
+${changeForm("shuffle", "Shuffle")}
+</div>
+<p id="change-status" role="status">${escape(notice)}</p>
+<h2>Notes</h2>
+<p>Each message has a field for a note, which is not sent to the server.</p>
+<ul>
+<li>Pinned while you type: type a note, scroll far away with the wheel, and scroll back. The text is still there, because a row stays in the DOM while it has focus.</li>
+<li>Changed while you type: type a note, press the button below, and click back into the note. The change arrives while you type, and the draft and the focus stay. The list keeps the message at the top of the view in place, not the one you type in, so yours can end up out of view. Type on, and the browser scrolls to it; messages that load around it can then push it out of view again, until the next key. A refresh does not update the row that has focus until focus leaves it.</li>
+</ul>
+<p>When focus leaves a row that is out of view, the row is taken out of the DOM and its draft is lost. A draft in a row in view is lost too when a refresh changes that message, such as by a star, and the row does not have focus or loses it. An application can keep the draft through such a change with <code>data-turbo-permanent</code> and an <code>id</code> on the field; this page does not.</p>
+<div class="changes">
+${changeForm("shuffle", "Change this list in 3 seconds", { after: 3000 })}
+</div>
 ${listHtml("mailbox")}`,
   });
 }

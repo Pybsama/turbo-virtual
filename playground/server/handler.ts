@@ -1,13 +1,31 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { lists, PAGE_SIZE, type ListName } from "./mailbox.ts";
-import { basicPage, indexPage, rowsHtml } from "./views.ts";
+import { lists, PAGE_SIZE, type ListName, type Mailbox } from "./mailbox.ts";
+import { setNotice, takeNotice } from "./notice.ts";
+import { basicPage, indexPage, livePage, rowsHtml } from "./views.ts";
 
 /** A form of the playground is far smaller. */
 const BODY_LIMIT = 10_000;
 
-const PAGES = new Map([
+const PAGES = new Map<string, (notice: string) => string>([
   ["/", indexPage],
   ["/basic", basicPage],
+  ["/live", livePage],
+]);
+
+/** How far away a message is moved. */
+const FAR = 2_000;
+
+/** Changes of a list as a whole. */
+const CHANGES = new Map<string, (list: Mailbox) => void>([
+  ["/mailbox/add", (list) => list.add()],
+  ["/mailbox/shuffle", (list) => list.shuffle()],
+]);
+
+/** Changes that mean one message. Each answers whether the list has it. */
+const MESSAGE_CHANGES = new Map<string, (list: Mailbox, id: string) => boolean>([
+  ["/mailbox/remove", (list, id) => list.remove(id)],
+  ["/mailbox/move", moveFar],
+  ["/mailbox/star", (list, id) => list.toggleStar(id)],
 ]);
 
 export function handler(
@@ -23,14 +41,20 @@ export function handler(
   const searchParams = new URLSearchParams(query === -1 ? "" : target.slice(query + 1));
   if (request.method === "GET") {
     const page = PAGES.get(pathname);
-    if (page) return html(response, 200, page());
+    // Taken for every page, also one that does not show it: later it would mean nothing.
+    if (page) return html(response, 200, page(takeNotice()));
     if (pathname === "/rows") return rows(response, searchParams);
+    if (pathname === "/order") return order(response, searchParams);
   }
   if (request.method === "POST" && !isFromOwnPage(request)) return html(response, 403, "");
+  if (request.method === "POST" && (CHANGES.has(pathname) || MESSAGE_CHANGES.has(pathname))) {
+    return readForm(request, response, (form) => change(request, response, pathname, form));
+  }
   if (request.method === "POST" && pathname === "/mailbox/reset") {
     return readForm(request, response, () => {
       lists.mailbox.reset();
       lists.log.reset();
+      setNotice("");
       changed(request, response);
     });
   }
@@ -81,6 +105,42 @@ function rows(response: ServerResponse, query: URLSearchParams): void {
   });
 }
 
+/** The order of a list and its version, for a script that sets both itself. */
+function order(response: ServerResponse, query: URLSearchParams): void {
+  const name = query.get("list") ?? "";
+  if (!isListName(name)) return html(response, 404, "");
+  const { keys, version } = lists[name];
+  response.writeHead(200, { "Content-Type": "application/json" });
+  response.end(JSON.stringify({ keys: keys.join(" "), version }));
+}
+
+/** Changes a list as the path says, or refuses to. */
+function change(
+  request: IncomingMessage,
+  response: ServerResponse,
+  pathname: string,
+  form: URLSearchParams,
+): void {
+  const name = form.get("list") ?? "mailbox";
+  if (!isListName(name)) return html(response, 404, "");
+  const list = lists[name];
+  const changeMessage = MESSAGE_CHANGES.get(pathname);
+  if (!changeMessage) {
+    CHANGES.get(pathname)!(list);
+    return changed(request, response);
+  }
+  // "The top message" was read off an order. In another one the reader would see
+  // something else there, so the change is not made, whatever the id.
+  const done = form.get("version") === list.version && changeMessage(list, form.get("id") ?? "");
+  changed(request, response, done);
+}
+
+/** Moves a message far down the list, or far up where the list ends before that. */
+function moveFar(list: Mailbox, id: string): boolean {
+  const index = list.keys.indexOf(id);
+  return list.move(id, index + FAR < list.size ? index + FAR : index - FAR);
+}
+
 /** Reads an `application/x-www-form-urlencoded` body, or answers `413`. */
 function readForm(
   request: IncomingMessage,
@@ -100,11 +160,15 @@ function readForm(
   });
 }
 
-/** Answers a change of the data: nothing to a script, the page it came from to a form. */
-function changed(request: IncomingMessage, response: ServerResponse): void {
+/**
+ * Answers a change of the data: only a status to a script, the page it came from to a
+ * form. A form that was refused gets that too, as the page then shows the list as it is, and says so.
+ */
+function changed(request: IncomingMessage, response: ServerResponse, done = true): void {
   if (request.headers.accept?.includes("application/json")) {
-    response.writeHead(204);
+    response.writeHead(done ? 204 : 409);
   } else {
+    if (!done) setNotice("That change was not made: the list had changed. Try again.");
     response.writeHead(303, { Location: backTo(request) });
   }
   response.end();

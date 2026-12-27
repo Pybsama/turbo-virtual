@@ -27,6 +27,18 @@ form {
   gap: 1rem;
 }
 
+.changes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block: 1rem;
+}
+
+/* Room for one line, so that a message does not push the list down. */
+#change-status {
+  min-height: 1.5em;
+}
+
 /* The panel: below the list, or beside it where there is room. */
 #status dl {
   display: grid;
@@ -92,8 +104,7 @@ turbo-virtual-list > ul > li {
 }
 
 .message .star {
-  margin-left: 0.5rem;
-  color: GrayText;
+  margin-right: 0.25rem;
 }
 
 .message .body {
