@@ -2,7 +2,6 @@ import type {
   FetchResponse,
   FrameElement,
   TurboBeforeFetchResponseEvent,
-  TurboGlobal,
   TurboGlobalEventHandlersEventMap,
 } from "@hotwired/turbo";
 
@@ -17,11 +16,6 @@ const PATIENCE = 10_000;
  * there can fail in WebKit, and Turbo would then load the old page again.
  */
 const LOAD_PATIENCE = 60_000;
-
-/** `window.Turbo`, when the page runs Turbo. */
-export function pageTurbo(): TurboGlobal | undefined {
-  return typeof Turbo === "undefined" ? undefined : Turbo;
-}
 
 /**
  * What Turbo is busy with, as its public events tell. A request that is canceled ends
@@ -256,7 +250,7 @@ class TurboActivity {
     // that the reader has declined; that is only known once something else happens.
     if (asks) {
       setTimeout(() => {
-        if (typeof pageTurbo()?.config.forms.confirm !== "function") this.#confirmed(event);
+        if (typeof confirmMethod() !== "function") this.#confirmed(event);
       });
     }
   }
@@ -340,6 +334,12 @@ function endLater(end: () => void, patience = PATIENCE): void {
 
 function isFrame(target: EventTarget | null): target is FrameElement {
   return target instanceof Element && target.localName === "turbo-frame";
+}
+
+/** The application's own way of asking for confirmation, when it has set one. */
+function confirmMethod(): unknown {
+  // Read from the global, so that this file needs nothing else of the package.
+  return typeof Turbo === "undefined" ? undefined : Turbo.config.forms.confirm;
 }
 
 /** From the start, as a list can come with a visit that is still under way. */

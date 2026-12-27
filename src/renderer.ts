@@ -1,4 +1,4 @@
-import { pageTurbo } from "./turbo-activity.ts";
+import { pageTurbo } from "./page-turbo.ts";
 
 /** A row to mount and its position, in px from the top of the scroller's content. */
 export interface RenderItem {

@@ -1,5 +1,6 @@
 import type { FrameElement } from "@hotwired/turbo";
-import { pageTurbo, turboActivity } from "./turbo-activity.ts";
+import { pageTurbo } from "./page-turbo.ts";
+import { turboActivity } from "./turbo-activity.ts";
 
 /** What {@link connectTurbo} reports. */
 export interface TurboCallbacks {
