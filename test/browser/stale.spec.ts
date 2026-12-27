@@ -1100,17 +1100,17 @@ for (const mode of ["frame", "page"] as const) {
   });
 }
 
-/** Reveals row-265 with focus, and answers what happened, in order. */
-const revealLog = (page: Page) =>
-  page.evaluate(async () => {
+/** Reveals a row with focus, and answers what happened, in order. */
+const revealLog = (page: Page, key = "row-265") =>
+  page.evaluate(async (key) => {
     const log: string[] = [];
     const host = document.querySelector<TurboVirtualListElement>("#list")!;
     host.addEventListener("turbo-virtual:stale", () => log.push("stale"));
     host.addEventListener("focusin", ({ target }) => log.push(`focus ${(target as Element).id}`));
-    const row = await host.reveal("row-265", { focus: true });
+    const row = await host.reveal(key, { focus: true });
     log.push(row ? `${row.id} at ${row.dataset["index"]}` : "null");
     return log;
-  });
+  }, key);
 
 for (const mode of ["frame", "page"] as const) {
   // Both places are on the same page of rows.
@@ -1147,6 +1147,67 @@ test("a reveal resolves null when the stale event is canceled", async ({ page })
   await expect(row("row-265").locator(".t")).toHaveText("cards row-265 rev 0");
   expect(await revealLog(page)).toEqual(["null"]);
   await expect(row("row-265")).not.toBeFocused();
+});
+
+/** Leaves the first page of rows held, with row-20 deleted, and the list stale by another page. */
+async function deleteHeldRow(page: Page, fixture: Fixture): Promise<string> {
+  const { version } = await fixture.admin("remove", { id: "row-20" });
+  await showStaleRow(page, fixture, 900);
+  await expect.poll(() => seen(page)).toEqual([STALE_VERSION]);
+  await expect(fixture.row("row-20")).not.toBeAttached();
+  return version;
+}
+
+for (const recover of [false, true]) {
+  const name = recover ? "after its refresh is canceled" : "by default";
+  test(`a reveal does not trust the held rows of a stale list ${name}`, async ({ page }) => {
+    const fixture = await openList(page, { recover });
+    await watch(page);
+    await fixture.list.evaluate((host, recover) => {
+      if (!recover) return;
+      host.addEventListener("turbo-virtual:stale", (event) => event.preventDefault());
+    }, recover);
+    await deleteHeldRow(page, fixture);
+    expect(await revealLog(page, "row-20")).toEqual(["null"]);
+    // One that is still there could be elsewhere now.
+    expect(await revealLog(page, "row-21")).toEqual(["null"]);
+    // Nor is there any use in waiting for a page of rows.
+    await fixture.admin("hold");
+    expect(await revealLog(page, "row-1500")).toEqual(["null"]);
+    await fixture.admin("release");
+  });
+}
+
+for (const { key, log } of [
+  { key: "row-20", log: ["null"] },
+  { key: "row-21", log: ["focus row-21", "row-21 at 19"] },
+]) {
+  test(`a reveal of ${key}, held by a stale list, waits for the refresh`, async ({ page }) => {
+    const fixture = await openRecovering(page);
+    await watch(page);
+    const { held, release } = await holdNext(page, "/");
+    const version = await deleteHeldRow(page, fixture);
+    await held;
+    const revealed = revealLog(page, key);
+    // Shown already, and could be taken for the answer.
+    await expect(fixture.row(key)).toBeInViewport();
+    await expect(fixture.row(key)).not.toBeFocused();
+    release();
+    expect(await revealed).toEqual(log);
+    await expect(fixture.list).toHaveAttribute("version", version);
+  });
+}
+
+test("a reveal finds its row when the change was undone before the refresh", async ({ page }) => {
+  const { admin } = await openRecovering(page);
+  await watch(page);
+  const { held, release } = await holdNext(page, "/");
+  await admin("move", { from: 264, to: 270 });
+  const revealed = revealLog(page);
+  await held;
+  await admin("move", { from: 270, to: 264 });
+  release();
+  expect(await revealed).toEqual(["stale", "focus row-265", "row-265 at 264"]);
 });
 
 test("a reveal resolves null when the refresh does not help", async ({ page }) => {

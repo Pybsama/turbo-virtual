@@ -16,10 +16,12 @@ export interface ReaderPositionOptions {
   isPlaceholder(row: Element): boolean;
   /** Whether any rows are on their way. */
   isLoading(): boolean;
-  /** Whether a row's content is held, and in line with the order of the list. */
+  /** Whether a row's content is held, and the order of the list is not known to be wrong. */
   isConfirmed(key: string): boolean;
   /** Whether a row's content cannot be had, or confirmed. */
   isUnavailable(key: string): boolean;
+  /** Whether the order of the list is known to be wrong, so that no row can be confirmed. */
+  isRefuted(): boolean;
   /** Whether a refresh is to come that may change that. */
   isBeingRefreshed(): boolean;
   /** Ends all listening. */
@@ -300,12 +302,13 @@ export class ReaderPosition {
   #settleReveal(rows: Map<string, HTMLElement>): void {
     const reveal = this.#reveal;
     if (!reveal) return;
-    const { isPlaceholder, isConfirmed, isUnavailable, isBeingRefreshed } = this.#options;
+    const { isPlaceholder, isConfirmed, isUnavailable, isRefuted, isBeingRefreshed } =
+      this.#options;
     const row = rows.get(reveal.key);
     if (row && !isPlaceholder(row) && isConfirmed(reveal.key)) {
       this.#reveal = null;
       reveal.settle(row);
-    } else if (isUnavailable(reveal.key) && !isBeingRefreshed()) {
+    } else if ((isRefuted() || isUnavailable(reveal.key)) && !isBeingRefreshed()) {
       this.release();
     }
   }

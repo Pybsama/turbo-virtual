@@ -146,6 +146,41 @@ describe("RowPages", () => {
     expect(pages.isConfirmed("a")).toBe(true);
   });
 
+  test("confirms no row once any page has shown the keys to be out of date", async () => {
+    const { pages, load } = setup();
+    await load(0, page("ab"));
+    expect(pages.isConfirmed("b")).toBe(true);
+    await load(2, page("cd", "2"));
+    expect(pages.isConfirmed("b")).toBe(false);
+    expect(pages.isRefuted).toBe(true);
+
+    pages.replaceKeys(new KeyList(["a", "c", "d"]), "2");
+    pages.markStale();
+    expect(pages.isRefuted).toBe(false);
+    expect(pages.isConfirmed("a")).toBe(true);
+  });
+
+  test("leaves it open after a refresh that brings the same, until a page has come", async () => {
+    const { pages, answer, load, onStale, refreshUnchanged } = setup();
+    await load(0, page("ab", "2"));
+    refreshUnchanged();
+    expect(pages.isRefuted).toBe(true);
+    answer.mockResolvedValueOnce(page("ab"));
+    pages.want([0]);
+    expect(pages.isRefuted).toBe(false);
+    expect(pages.isConfirmed("a")).toBe(false);
+    await vi.waitFor(() => expect(pages.isConfirmed("a")).toBe(true));
+
+    await load(2, page("cd", "3"));
+    refreshUnchanged();
+    await load(0, page("ab"));
+    // Not reported again, but no less a sign of a change.
+    await load(2, page("cd", "3"));
+    expect(onStale).toHaveBeenCalledTimes(2);
+    expect(pages.isConfirmed("a")).toBe(false);
+    expect(pages.isRefuted).toBe(true);
+  });
+
   test("ignores the invalidation of a row it does not have", () => {
     const { pages, answer } = setup();
     answer.mockReturnValue(new Promise(() => {}));

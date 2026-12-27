@@ -109,12 +109,14 @@ export class TurboVirtualListElement extends HTMLElement {
    * @param options - `focus` does nothing on a row that is not focusable.
    * @returns The row, or null when it is not in the list, could not be loaded, or
    * something else came first: the reader, another call (also on another list in the
-   * same scroller), a new `src`. By then the list may already have scrolled. When the
-   * row's page shows that the list is stale, the refresh comes first, and the answer is
-   * by the new order: the row where it is now, or null when it is gone. Null too when
-   * `turbo-virtual:stale` is canceled, or the refresh does not help or takes over 10 s.
-   * That is with `recover="auto"`. Without, null comes at once: call again after the
-   * application's own refresh.
+   * same scroller), a new `src`. By then the list may already have scrolled.
+   *
+   * A list that is known to be stale answers no row, not even one that it shows, as the
+   * order of any row may be wrong. It answers null at once: call again after the
+   * application's own refresh. With `recover="auto"` the element's refresh comes first, and
+   * the answer is by the new order: the row where it is now, or null when it is gone. Null
+   * too when `turbo-virtual:stale` is canceled, or the refresh does not help or takes over
+   * 10 s.
    */
   reveal(key: string, options: RevealOptions = {}): Promise<HTMLElement | null> {
     if (!this.#running || !this.#keys.has(key)) return Promise.resolve(null);
@@ -261,6 +263,7 @@ export class TurboVirtualListElement extends HTMLElement {
       isLoading: () => this.#pages.loading,
       isConfirmed: (key) => this.#pages.isConfirmed(key),
       isUnavailable: (key) => this.#pages.unavailable(key),
+      isRefuted: () => this.#pages.isRefuted,
       isBeingRefreshed: () => staleList.isBeingRefreshed,
       signal,
     });

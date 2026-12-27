@@ -33,6 +33,8 @@ export class RowPages {
   #keys: KeyList;
   #version: string;
   #isStale = false;
+  /** Whether `onStale` has been called for that. */
+  #isReported = false;
   /** Whether a refresh has been applied since the keys were last found stale. */
   #isRefreshed = false;
   /** Pages reported not to fit these keys, by offset, with the version they had. */
@@ -70,14 +72,22 @@ export class RowPages {
     return this.#isStale;
   }
 
-  /** Whether the HTML of a row is held, and came with an order that fits the keys. */
-  isConfirmed(key: string): boolean {
-    return this.#cache.get(key) !== undefined && !this.#unconfirmed.has(key);
+  /** Whether the list is stale, and no page is on its way that can still show otherwise. */
+  get isRefuted(): boolean {
+    return this.#isStale && !(this.#isRefreshed && this.loading);
   }
 
-  /** Whether a row is not confirmed, as its page has failed, came without it or did not fit. */
+  /**
+   * Whether the HTML of a row is held, and the order fits the keys. In a stale list no row
+   * is confirmed: a change that shows in one page can have moved or removed any row.
+   */
+  isConfirmed(key: string): boolean {
+    return !this.#isStale && this.#isHeld(key);
+  }
+
+  /** Whether the HTML of a row cannot be had, as its page has failed, came without it or did not fit. */
   unavailable(key: string): boolean {
-    if (this.isConfirmed(key)) return false;
+    if (this.#isHeld(key)) return false;
     return (
       this.#missing.has(key) ||
       this.#loader.failedAt(this.#pageOf(this.#keys.indexOf(key))) ||
@@ -126,6 +136,7 @@ export class RowPages {
     // One that brings the same again may not have helped, and then nor would another.
     if (version !== this.#version || !isSame(keys.keys, this.#keys.keys)) {
       this.#isStale = false;
+      this.#isReported = false;
       this.#reported.clear();
     }
     this.#keys = keys;
@@ -165,6 +176,11 @@ export class RowPages {
     this.#missing.clear();
   }
 
+  /** Whether the HTML of a row is held, and did not come in a page that did not fit. */
+  #isHeld(key: string): boolean {
+    return this.#cache.get(key) !== undefined && !this.#unconfirmed.has(key);
+  }
+
   /** The offset of the page that holds the row at `index`. */
   #pageOf(index: number): number {
     return index - (index % this.#pageSize);
@@ -189,10 +205,11 @@ export class RowPages {
   }
 
   #reportStale(reason: StaleDetail["reason"], offset: number, version: string | null): void {
-    if (this.#isStale) return;
+    this.#isStale = true;
+    if (this.#isReported) return;
     // A page that never fits would ask for refreshes without end, beside one that does.
     if (this.#reported.has(offset) && this.#reported.get(offset) === version) return;
-    this.#isStale = true;
+    this.#isReported = true;
     this.#isRefreshed = false;
     this.#reported.set(offset, version);
     this.#options.onStale(reason);
@@ -204,6 +221,7 @@ export class RowPages {
     // a version, it can be a page that the change has left alone.
     if (!this.#isRefreshed || version === null) return;
     this.#isStale = false;
+    this.#isReported = false;
     this.#reported.delete(offset);
   }
 
