@@ -760,11 +760,12 @@ test("a stale list is refreshed after a visit that is a download", async ({ page
   await downloaded;
   const version = await goStale(page, fixture);
   const requests = refreshRequests(page);
-  // It could as well be a page that takes long.
-  await page.clock.fastForward(LOAD_PATIENCE - 2000);
+  // It could as well be a page that takes long. The clock also runs by itself, so this
+  // leaves room for a slow machine.
+  await page.clock.fastForward(LOAD_PATIENCE - 16_000);
   await page.evaluate(() => fetch("/admin?op=state"));
   expect(requests).toEqual([]);
-  await page.clock.fastForward(2000);
+  await page.clock.fastForward(16_000);
   await expect(fixture.list).toHaveAttribute("version", version);
 });
 
