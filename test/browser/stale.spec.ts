@@ -1033,9 +1033,12 @@ test("a reveal does not wait for a busy Turbo without end", async ({ page }) => 
   expect(requests).toEqual(["/other"]);
 });
 
-const hide = ({ list }: Fixture, hidden = true) =>
-  list.evaluate((host, hidden) => {
-    host.style.display = hidden ? "none" : "";
+/** Hides the list, or shows it again. Not by its `style`, which a refresh takes away. */
+const hide = (page: Page, hidden = true) =>
+  page.evaluate((hidden) => {
+    const sheet = new CSSStyleSheet();
+    if (hidden) sheet.replaceSync("#list { display: none !important }");
+    document.adoptedStyleSheets = [sheet];
   }, hidden);
 
 /** What a promise has brought by now. */
@@ -1053,14 +1056,17 @@ test("a reveal in a hidden list does not wait for a refresh without end", async 
   const { version } = await fixture.admin("move", { from: 264, to: 270 });
   const log = settled(revealLog(page));
   await held;
-  await hide(fixture);
+  await hide(page);
   await page.clock.fastForward(PATIENCE);
   await expect.poll(log).toEqual(["stale", "null"]);
   // The refresh comes after all, and the reader has long been doing something else.
   release();
   await expect(fixture.list).toHaveAttribute("version", version);
-  await hide(fixture, false);
-  await expect(fixture.row("row-266")).toHaveAttribute("data-index", "264");
+  await expect(fixture.list).toBeHidden();
+  await hide(page, false);
+  // Rendered by the new order, with the list still where the reveal had taken it.
+  await expect(fixture.row("row-265")).toHaveAttribute("data-index", "270");
+  await expectPlace(page, "row-265", 0);
   await expect(page.locator("#rows > :focus")).toHaveCount(0);
 });
 
@@ -1071,7 +1077,7 @@ test("a reveal in a hidden list that is stale resolves null by default", async (
   await fixture.admin("hold");
   const first = settled(revealLog(page));
   await expect.poll(async () => (await fixture.admin("state")).held).toBeGreaterThan(0);
-  await hide(fixture);
+  await hide(page);
   await fixture.admin("release");
   await expect.poll(first).toEqual(["stale", "null"]);
   await expect.poll(settled(revealLog(page))).toEqual(["null"]);
