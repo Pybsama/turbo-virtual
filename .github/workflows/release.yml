@@ -25,18 +25,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           # Changelog entries name the commit that added each changeset.
           fetch-depth: 0
       # changeset publish runs npm, which trades the OIDC token with the
       # registry (npm 11.5.1 or later, which Node 24 brings).
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
       - run: npm ci
-      - uses: changesets/action@v2
+      - uses: changesets/action@v2.2.0
         with:
           pr-title: Release Tracking
           version-script: npm run changeset:version
