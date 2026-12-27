@@ -315,7 +315,7 @@ npm run check
 
 Releases go through [changesets](https://github.com/changesets/changesets):
 
-1. In a pull request that changes what the package does, run `npm run changeset` and commit the file that it writes.
+1. In a pull request that changes what the package does, run `npm run changeset` and commit the file that it writes. A check on every pull request fails without one; for a change that needs no release, such as one to the tests or the workflows, the label `skip changeset` waives it.
 2. When that is merged to `main`, the Release workflow opens a pull request, "Release Tracking", with the new version and the changelog.
 3. When the release pull request is merged, the workflow publishes to npm and tags the release.
 

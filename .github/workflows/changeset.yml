@@ -1,0 +1,63 @@
+name: Changeset
+
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      # A new base branch is an edit, and changes which files the request adds.
+      - edited
+      # For the label that waives the changeset.
+      - labeled
+      - unlabeled
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: changeset-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check for changeset
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SKIP_LABEL: skip changeset
+      # The release pull request removes changesets; it never adds one.
+      WAIVED: >-
+        ${{
+          contains(github.event.pull_request.labels.*.name, 'skip changeset') ||
+          (github.event.pull_request.head.ref == 'changeset-release/main' &&
+            !github.event.pull_request.head.repo.fork)
+        }}
+    steps:
+      - name: Waived
+        if: env.WAIVED == 'true'
+        run: echo "No changeset is asked of this pull request."
+      - name: Look for a changeset that the pull request adds
+        if: env.WAIVED != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          # Judged inside jq, one name at a time: a file name may hold a line
+          # break, and would read as two names once printed.
+          found=$(gh api --paginate "repos/$REPOSITORY/pulls/$NUMBER/files" --jq '
+            .[] | select(.status == "added") | .filename
+            | select(
+                startswith(".changeset/") and endswith(".md")
+                and . != ".changeset/README.md"
+                and (ltrimstr(".changeset/") | contains("/") | not)
+              )
+            | "changeset"')
+          if [ -n "$found" ]; then
+            echo "Found a changeset."
+            exit 0
+          fi
+          echo "::error::No changeset found. If this change should be released, run 'npm run changeset' and commit the file it writes. If it should not result in a new version, apply the '$SKIP_LABEL' label to the pull request."
+          exit 1
