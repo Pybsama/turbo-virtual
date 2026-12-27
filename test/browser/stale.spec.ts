@@ -823,6 +823,10 @@ test("a refresh that the visit of a form in a frame cancels is asked for again",
   await expect(fixture.list).toHaveAttribute("version", version);
   expect(new URL(page.url()).pathname).toBe("/submit");
   expect(await seen(page)).toEqual([STALE_VERSION]);
+  // The visit can cancel the refresh between the head and the body of its answer. Turbo
+  // reads that body where nobody catches the AbortError, which no caller can prevent.
+  const canceled = errors.findIndex(({ name }) => name === "AbortError");
+  if (canceled !== -1) errors.splice(canceled, 1);
 });
 
 /** Has the next request of Turbo's for `path` answered with HTML that breaks off. */
