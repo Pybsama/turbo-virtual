@@ -81,19 +81,20 @@ When something required is missing or malformed, the element says so on the cons
 
 ## Attributes
 
-| Attribute           | Default                                   | Meaning                                                                                                                                                    |
-| ------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src`               | required                                  | URL that answers pages of rows. Another `src` is another list: it opens afresh, and the reader's place is not kept.                                        |
-| `keys`              | required                                  | JSON array of the ids of all rows, in list order. Ids must be unique.                                                                                      |
-| `version`           | required                                  | Opaque token that changes when the order or the membership of the list changes.                                                                            |
-| `page-size`         | `32`                                      | Rows per page. Must be the server's page size.                                                                                                             |
-| `estimate`          | `88`                                      | Height in px assumed for a row that has not been measured.                                                                                                 |
-| `anchor`            | `start`                                   | `start` or `end`: the edge where the list opens. A reader at that edge stays there when a refresh adds rows.                                               |
-| `scroller`          | the element                               | CSS selector of the ancestor that scrolls, or `window` for the page.                                                                                       |
-| `pin`               | `:focus-within, [data-turbo-virtual-pin]` | CSS selector of rows that stay in the DOM wherever the reader scrolls. It replaces the default, so repeat `:focus-within` to keep pinning the focused row. |
-| `announce-position` | off                                       | Boolean. Writes the position of rows as ARIA attributes; see [Accessibility, unverified](#accessibility-unverified).                                       |
+| Attribute           | Default                                   | Meaning                                                                                                                                                                 |
+| ------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src`               | required                                  | URL that answers pages of rows. Another `src` is another list: it opens afresh, and the reader's place is not kept.                                                     |
+| `keys`              | required                                  | JSON array of the ids of all rows, in list order. Ids must be unique.                                                                                                   |
+| `version`           | required                                  | Opaque token that changes when the order or the membership of the list changes.                                                                                         |
+| `page-size`         | `32`                                      | Rows per page. Must be the server's page size.                                                                                                                          |
+| `estimate`          | `88`                                      | Height in px assumed for a row that has not been measured.                                                                                                              |
+| `anchor`            | `start`                                   | `start` or `end`: the edge where the list opens. A reader at that edge stays there when a refresh adds rows.                                                            |
+| `scroller`          | the element                               | CSS selector of the ancestor that scrolls, or `window` for the page.                                                                                                    |
+| `pin`               | `:focus-within, [data-turbo-virtual-pin]` | CSS selector of rows that stay in the DOM wherever the reader scrolls. It replaces the default, so repeat `:focus-within` to keep pinning the focused row.              |
+| `announce-position` | off                                       | Boolean. Writes the position of rows as ARIA attributes; see [Accessibility, unverified](#accessibility-unverified).                                                    |
+| `recover`           | off                                       | `auto` has the list refresh itself when it is out of date. Off, it only fires `turbo-virtual:stale`. See [When the list is out of date](#when-the-list-is-out-of-date). |
 
-Changes to `src`, `keys`, `version`, `pin` and `announce-position` take effect at once. New `keys` or `version` count as a refresh, also when a script sets them. Set `page-size`, `estimate`, `anchor` and `scroller` in the server's markup; the element does not watch them.
+Changes to `src`, `keys`, `version`, `pin` and `announce-position` take effect at once. `recover` is read when the list goes stale, and again when a refresh that had to wait is made. New `keys` or `version` count as a refresh, also when a script sets them. Set `page-size`, `estimate`, `anchor` and `scroller` in the server's markup; the element does not watch them.
 
 ## Server contract
 
@@ -121,9 +122,43 @@ X-Turbo-Virtual-Version: 9f2c
 
 ### When the list is out of date
 
-A page with another version, or with other rows than `keys` has at that offset, means that the list is stale. The element then fires `turbo-virtual:stale`. Unless a listener cancels the event, it reloads the closest `turbo-frame` that has a `src`, or else has Turbo refresh the page.
+A page with another version, or with other rows than `keys` has at that offset, means that the list is stale. The element then fires `turbo-virtual:stale`, once, and leaves the rest to you. It goes on showing rows, but `reveal()` answers `null`, as any row may have moved or gone.
 
-If the contract does not hold, that refresh brings another stale list, and the list can refresh repeatedly.
+Refresh the list when it suits your application, for example when no form is being submitted. For a list in a `turbo-frame` with a `src` and `refresh="morph"`:
+
+```js
+document.addEventListener("turbo-virtual:stale", (event) => {
+  event.target.closest("turbo-frame").reload();
+});
+```
+
+For a list in a page that [refreshes by morphing](#refreshes):
+
+```js
+document.addEventListener("turbo-virtual:stale", () => {
+  Turbo.visit(location.href, { action: "replace" });
+});
+```
+
+Once a refresh has brought the new `keys` and `version`, the list is up to date again, with the reader still in place. After one that brings the same `keys` and `version`, the list counts as stale until a page with that version and the right rows arrives. That takes the `X-Turbo-Virtual-Version` header: without it, the list stays stale until the `keys` or the `version` change.
+
+If the contract does not hold, each refresh can bring another stale list, and the list can refresh repeatedly.
+
+#### `recover="auto"`
+
+With this attribute the element fires the same event and then refreshes by itself, unless a listener cancels the event. It reloads the closest `turbo-frame` that has a `src`, or else has Turbo visit the current URL again with the action `replace`.
+
+A page refresh waits while Turbo has a visit or a form submission under way, and a frame's while that frame is loading or a form is being submitted. Turbo does not say directly what it is doing, so the element infers it from Turbo's events, and gets it wrong in these cases:
+
+- **Confirmation dialogs with a form.** While your own dialog for `data-turbo-confirm` is open (`Turbo.config.forms.confirm`), a page refresh waits. Submitting any other form ends that wait, also a `<form method="dialog">` inside that dialog. The refresh can then cancel the submission that the reader has just confirmed.
+- **Declined confirmations.** After the reader has declined in a dialog of your own, a page refresh waits until the next visit or submission.
+- **A visit that starts before the page has finished loading.** The first `turbo:load` of the page is taken for the end of that visit, and a refresh can cancel it.
+- **Several frames.** A page refresh reloads frames with `refresh="morph"`. It does not wait for one that is loading, and cancels that request.
+- **Paused renders.** If you pause `turbo:before-render` or `turbo:before-frame-render` for more than 10 seconds, the element takes the render for abandoned, and a refresh can come in between. A response whose body never ends can hold a refresh up without limit.
+- **Downloads.** After a visit that turns out to be a download, a page refresh waits for up to a minute, as the element cannot tell it from a page that is still loading.
+- **What started earlier.** The element follows Turbo from when the first list with `recover="auto"` starts. It does not know of a visit or a submission that was under way by then.
+
+Where forms, confirmation dialogs, paused renders or several frames are in play, leave the attribute out and handle `turbo-virtual:stale` in your application, which knows what it is doing.
 
 ### Refreshes
 
@@ -140,14 +175,14 @@ The list element, the child with `data-turbo-virtual-list`, takes over the attri
 
 ## Methods and properties
 
-| Member                  | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `reveal(key, options?)` | Scrolls to a row and waits until its content is in the DOM. Options: `align` is `"start"` (default), `"center"` or `"end"`; `focus: true` focuses the row, if it is focusable. Answers a promise of the row, or of `null` when the row is not in the list, could not be loaded, or something else came first, such as the reader scrolling or pressing a key. If the row's page shows that the list is out of date, the promise waits for the refresh and answers by the new order, or `null` when `turbo-virtual:stale` is canceled, or the refresh does not help or takes more than 10 seconds. |
-| `retry()`               | Requests failed pages again, once their rows are near the viewport.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `invalidate(key?)`      | Has a row fetched again when it is next needed, or every row without a key. A row in view stays as it is until its new content arrives.                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `source`                | Where pages come from. Set it to fetch rows in another way; see [A page source of your own](#a-page-source-of-your-own).                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `keys`                  | Read-only. A copy of the ids of all rows, in list order.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `place`                 | Read-only. The top visible row as `{ key, offset }`, with `offset` the px it is scrolled past, or `null`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Member                  | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reveal(key, options?)` | Scrolls to a row and waits until its content is in the DOM. Options: `align` is `"start"` (default), `"center"` or `"end"`; `focus: true` focuses the row, if it is focusable. Answers a promise of the row, or of `null` when the row is not in the list, could not be loaded, or something else came first, such as the reader scrolling or pressing a key. While the list is known to be out of date, no row is answered, not even one in view: the answer is `null` at once, so call again after your refresh. With `recover="auto"` the promise waits for the element's refresh and answers by the new order, or `null` when `turbo-virtual:stale` is canceled, or the refresh does not help or takes more than 10 seconds. |
+| `retry()`               | Requests failed pages again, once their rows are near the viewport.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `invalidate(key?)`      | Has a row fetched again when it is next needed, or every row without a key. A row in view stays as it is until its new content arrives.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `source`                | Where pages come from. Set it to fetch rows in another way; see [A page source of your own](#a-page-source-of-your-own).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `keys`                  | Read-only. A copy of the ids of all rows, in list order.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `place`                 | Read-only. The top visible row as `{ key, offset }`, with `offset` the px it is scrolled past, or `null`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 ```js
 const list = document.querySelector("turbo-virtual-list");
@@ -195,14 +230,9 @@ Both events are fired on the element and bubble.
 | `turbo-virtual:stale` | yes        | `{ reason }`: `"version"` for a page with another version, `"rows"` for one with other rows. |
 | `turbo-virtual:error` | no         | `{ offset, error }`: the offset of the page that failed, and what was thrown.                |
 
-Cancel `turbo-virtual:stale` to bring the list up to date yourself, for example by setting new `keys` and `version`:
+See [When the list is out of date](#when-the-list-is-out-of-date) for what to do on `turbo-virtual:stale`. Canceling it matters only with `recover="auto"`, where it prevents the refresh.
 
-```js
-list.addEventListener("turbo-virtual:stale", (event) => {
-  event.preventDefault();
-  // Fetch the new order, then set both attributes.
-});
-```
+Instead of refreshing through Turbo, you can also fetch the new order yourself and set the `keys` and `version` attributes.
 
 ## What your application must provide
 
@@ -220,10 +250,8 @@ list.addEventListener("turbo-virtual:stale", (event) => {
 - A pinned row, which by default is one with focus inside it or with `data-turbo-virtual-pin`, is not updated by a refresh until it is no longer pinned.
 - A row that is not pinned loses what is not in its server HTML when it leaves the DOM, such as text typed into it or changes made by a script.
 - `src` is required, also when every row is inline.
-- The server contract must hold, or the list can refresh repeatedly: the `X-Turbo-Virtual-Version` header must equal the `version` attribute of the same server state, `page-size` must equal the server's page size, and `version` must not change on every response.
-- A refresh requested by a stale list waits while Turbo is busy: for a page refresh with a visit or a form submission, for a frame with loading that frame or a form submission. If you have set `Turbo.config.forms.confirm`, a page refresh also waits while your dialog for `data-turbo-confirm` is open, and after the reader has declined, until the next visit or submission.
-- After a Turbo visit that turns out to be a download, a page refresh waits for up to a minute, as the element cannot tell it from a page that is still loading.
-- The package has to be loaded before a Turbo visit or submission starts to know that it is under way.
+- The server contract must hold, or the list goes stale again and again, and with `recover="auto"` refreshes repeatedly: the `X-Turbo-Virtual-Version` header must equal the `version` attribute of the same server state, `page-size` must equal the server's page size, and `version` must not change on every response.
+- `recover="auto"` cannot always tell what Turbo is doing, and its refresh can then cancel a visit, a form submission or the load of a frame; see [`recover="auto"`](#recoverauto).
 - For the page as scroller, use `scroller="window"`. A selector that matches `html` or `body` means the window too. A page whose `body` element is itself the scroll container is not supported.
 - When content above the element, inside an outer scroller, changes height outside a refresh, the element notices only at its next render.
 - A list that is hidden with `display: none` inside an outer scroller that stays visible is not detected as hidden.
