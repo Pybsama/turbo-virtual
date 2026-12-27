@@ -2,7 +2,8 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { transform } from "esbuild";
+import { fileURLToPath } from "node:url";
+import { build } from "rolldown";
 
 const PORT = 4600;
 const PAGE_SIZE = 32;
@@ -448,9 +449,12 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
 
   switch (url.pathname) {
     case "/turbo-virtual-classic.js": {
-      const bundle = await readFile(scripts["/turbo-virtual.js"]!, "utf8");
-      const { code } = await transform(bundle, { format: "iife" });
-      return send(response, 200, code, "text/javascript");
+      const { output } = await build({
+        input: fileURLToPath(scripts["/turbo-virtual.js"]!),
+        output: { format: "iife", name: "TurboVirtual" },
+        write: false,
+      });
+      return send(response, 200, output[0].code, "text/javascript");
     }
     case "/":
     case "/nested/list":

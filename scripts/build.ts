@@ -1,36 +1,15 @@
 import { execFileSync } from "node:child_process";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { build, type BuildOptions } from "esbuild";
+import { build } from "rolldown";
+import config from "../rolldown.config.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-
-const shared: BuildOptions = {
-  absWorkingDir: root,
-  entryPoints: ["src/index.ts"],
-  bundle: true,
-  format: "esm",
-  target: "es2023",
-  logLevel: "warning",
-};
 
 /** Writes `dist/`. Also Playwright's global setup, hence the default export. */
 export default async function buildPackage(): Promise<void> {
   await rm(`${root}dist`, { recursive: true, force: true });
-  await build({
-    ...shared,
-    outfile: "dist/index.js",
-    external: ["@tanstack/virtual-core"],
-  });
-  const notice = await readFile(`${root}node_modules/@tanstack/virtual-core/LICENSE`, "utf8");
-  await build({
-    ...shared,
-    outfile: "dist/turbo-virtual.bundle.js",
-    // The file is also used on its own, and has virtual-core in it.
-    banner: { js: `/*!\nIncludes @tanstack/virtual-core:\n\n${notice.trim()}\n*/` },
-    // virtual-core reads this, and there is no bundler to replace it downstream.
-    define: { "process.env.NODE_ENV": '"production"' },
-  });
+  await build(config);
   // Declarations only; --ignoreConfig keeps tests and scripts out of dist.
   execFileSync(
     process.execPath,

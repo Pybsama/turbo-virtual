@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { build } from "rolldown";
 import { expect, test } from "vitest";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -12,17 +12,20 @@ const read = (file: string) => readFile(dist + file, "utf8");
 
 /** The modules that a built file imports, statically or dynamically. */
 async function importsOf(file: string): Promise<Set<string>> {
-  const { metafile } = await build({
-    entryPoints: [dist + file],
-    bundle: true,
-    format: "esm",
-    packages: "external",
-    metafile: true,
+  const imports = new Set<string>();
+  await build({
+    input: dist + file,
+    // Asked about each import, and about the file itself, which has no importer.
+    external: (id, importer) => {
+      if (importer === undefined) return false;
+      imports.add(id);
+      return true;
+    },
+    treeshake: false,
     write: false,
     logLevel: "silent",
   });
-  const imports = Object.values(metafile.inputs).flatMap((input) => input.imports);
-  return new Set(imports.map(({ path }) => path));
+  return imports;
 }
 
 test("the bundle is self-contained", async () => {
