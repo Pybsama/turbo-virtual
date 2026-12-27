@@ -7,7 +7,8 @@ export default defineConfig({
   fullyParallel: true,
   // Every browser run, including a single file, tests current source.
   globalSetup: "./scripts/build.ts",
-  use: { baseURL: origin },
+  // A failure leaves a trace to read; a passing test keeps nothing.
+  use: { baseURL: origin, trace: "retain-on-failure" },
   projects: [
     { name: "chromium", use: devices["Desktop Chrome"] },
     { name: "firefox", use: devices["Desktop Firefox"] },
