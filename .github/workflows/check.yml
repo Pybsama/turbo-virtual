@@ -40,12 +40,11 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7.0.1
-      - run: gh extension install github/gh-actions-lock
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - run: gh actions-lock --verify
-        env:
-          GH_TOKEN: ${{ github.token }}
+        with:
+          persist-credentials: false
+      # An action, so that the lockfile covers the verifier too and
+      # Dependabot raises its version. The tag is verify/vX.Y.Z, not vX.Y.Z.
+      - uses: github/gh-actions-lock@verify/v0.5.1
 
   # One machine for each browser: the tests of one take as long as before,
   # and the three no longer wait for each other.
