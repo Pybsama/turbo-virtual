@@ -104,6 +104,16 @@ export class TurboVirtualListElement extends HTMLElement {
   }
 
   /**
+   * Whether the list is known to be out of date. True from when a page of rows does not fit
+   * `keys` and `version`, also when `turbo-virtual:stale` is not fired for it again. False
+   * once a refresh brings other `keys` or another `version`, or once a page requested after
+   * a refresh fits. So after a refresh of your own it tells whether that has helped.
+   */
+  get stale(): boolean {
+    return this.#running !== null && this.#pages.isStale;
+  }
+
+  /**
    * Scrolls to a row and waits until its content is mounted.
    *
    * @param options - `focus` does nothing on a row that is not focusable.

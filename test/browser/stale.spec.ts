@@ -1292,6 +1292,39 @@ test("a refresh from before the change does not make held rows an answer", async
   expect(await revealLog(page, "row-5")).toEqual(["null"]);
 });
 
+for (const recover of [false, true]) {
+  const name = recover ? "with recover" : "by default";
+  test(`stale tells whether the list is out of date, ${name}`, async ({ page }) => {
+    const fixture = await openList(page, { recover });
+    await watch(page);
+    const stale = () => fixture.list.evaluate((host: TurboVirtualListElement) => host.stale);
+    expect(await stale()).toBe(false);
+
+    const inEvent = fixture.list.evaluate(
+      (host: TurboVirtualListElement) =>
+        new Promise((resolve) => {
+          host.addEventListener("turbo-virtual:stale", () => resolve(host.stale), { once: true });
+        }),
+    );
+    await freeze(page, "/");
+    await goStale(page, fixture);
+    expect(await inEvent).toBe(true);
+
+    // Answered from before the change.
+    if (!recover) await fixture.refresh();
+    await expect.poll(() => page.evaluate(() => window.loads)).toBe(1);
+    expect(await revealLog(page, "row-5")).toEqual(["null"]);
+    expect(await stale()).toBe(true);
+    // The event does not tell.
+    expect(await seen(page)).toEqual([STALE_VERSION]);
+
+    await page.unrouteAll();
+    await fixture.refresh();
+    await expect.poll(stale).toBe(false);
+    expect(await revealLog(page, "row-5")).toEqual(["focus row-5", "row-5 at 4"]);
+  });
+}
+
 test("a reveal resolves null when the refresh does not help", async ({ page }) => {
   const { admin } = await openRecovering(page);
   await freeze(page, "/");
