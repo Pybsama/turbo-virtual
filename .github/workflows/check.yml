@@ -2,6 +2,9 @@ name: Check
 
 on:
   push:
+    # On main the Release workflow calls this one, and waits for it.
+    branches-ignore: [main]
+  workflow_call:
   workflow_dispatch:
 
 permissions:

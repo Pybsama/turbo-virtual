@@ -12,8 +12,16 @@ permissions:
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
+  check:
+    name: Check
+    uses: ./.github/workflows/check.yml
+    permissions:
+      contents: read
+
   release:
     name: Release pull request or publish
+    # Nothing is published from a commit that fails its checks.
+    needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

@@ -308,6 +308,8 @@ Releases go through [changesets](https://github.com/changesets/changesets):
 
 Without changesets waiting, the workflow publishes the version in `package.json` if npm does not have it yet.
 
+The Release workflow runs the checks first, all browser tests included, and does nothing when they fail.
+
 Publishing takes two settings:
 
 - On npm, a trusted publisher for the package: GitHub Actions, repository `myabc/turbo-virtual`, workflow `release.yml`, with `npm publish` allowed. There is no npm token. npm takes a trusted publisher only for a package that exists, so the first version is published by hand.
