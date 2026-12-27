@@ -4,6 +4,8 @@ on:
   push:
     # On main the Release workflow calls this one, and waits for it.
     branches-ignore: [main]
+  # For forks; a branch of this repository is checked on its push.
+  pull_request:
   workflow_call:
   workflow_dispatch:
 
@@ -17,6 +19,7 @@ concurrency:
 jobs:
   static:
     name: Lint, types, build and unit tests
+    if: ${{ !github.event.pull_request || github.event.pull_request.head.repo.fork }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -36,6 +39,7 @@ jobs:
   # and the three no longer wait for each other.
   browser:
     name: Browser tests (${{ matrix.browser }})
+    if: ${{ !github.event.pull_request || github.event.pull_request.head.repo.fork }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -60,6 +64,7 @@ jobs:
 
   repeat:
     name: Stale recovery tests, five times each (${{ matrix.browser }})
+    if: ${{ !github.event.pull_request || github.event.pull_request.head.repo.fork }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
