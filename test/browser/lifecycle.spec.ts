@@ -33,7 +33,10 @@ const placeholders = (page: Page) => page.locator("#rows > .placeholder");
 async function expectRealRows(page: Page): Promise<void> {
   await expect(placeholders(page)).toHaveCount(0);
   const mounted = await page.locator("#list").evaluate((host) => {
-    const keys = host.getAttribute("keys")!.split(" ");
+    const keys = host
+      .getAttribute("keys")!
+      .split(/[\t\n\f\r ]+/)
+      .filter(Boolean);
     return [...host.querySelectorAll("#rows > *")].map((row) => ({
       id: row.id,
       expected: keys[Number(row.getAttribute("data-index") ?? NaN)],

@@ -182,7 +182,7 @@ function measure(page: Page, listId: string): Promise<Measurement> {
       top = box.getBoundingClientRect().top + box.clientTop;
       bottom = top + box.clientHeight;
     }
-    const keys = (host.getAttribute("keys") ?? "").split(" ");
+    const keys = (host.getAttribute("keys") ?? "").split(/[\t\n\f\r ]+/).filter(Boolean);
     const list = host.querySelector(":scope > [data-turbo-virtual-list]")!;
     const rows = [...list.children].map((row) => {
       const rect = row.getBoundingClientRect();
@@ -311,7 +311,7 @@ export async function toEnd(page: Page, listId = "list"): Promise<void> {
           ? element.getBoundingClientRect().top + element.clientTop + element.clientHeight
           : window.innerHeight;
 
-        const keys = (host.getAttribute("keys") ?? "").split(" ");
+        const keys = (host.getAttribute("keys") ?? "").split(/[\t\n\f\r ]+/).filter(Boolean);
         const list = host.querySelector(":scope > [data-turbo-virtual-list]")!;
         const last = document.getElementById(keys.at(-1) ?? "");
         const delta = (last ?? list).getBoundingClientRect().bottom - bottom;

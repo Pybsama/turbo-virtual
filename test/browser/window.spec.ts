@@ -411,6 +411,23 @@ test("an inline element that is its own scroller warns once", async ({ page }) =
   expect(warnings[0]).toContain("display: inline");
 });
 
+test("keys may be separated by any run of whitespace", async ({ page }) => {
+  const { list, row } = await openList(page);
+  await expect(row("row-2")).toHaveAttribute("data-index", "1");
+  // As a template with a line and an indent for each id would write them.
+  await list.evaluate((host) => {
+    const keys = host.getAttribute("keys")!.split(" ");
+    host.setAttribute("keys", `\n    ${keys.join("\n\t    ")}  \n`);
+  });
+  const found = await list.evaluate(async (host) => {
+    const row = await (host as TurboVirtualListElement).reveal("row-300");
+    return row?.id;
+  });
+  expect(found).toBe("row-300");
+  await expect(row("row-300")).toHaveAttribute("data-index", "299");
+  await expect(row("row-300")).toBeInViewport();
+});
+
 test("changed keys reorder the mounted rows", async ({ page }) => {
   const { admin, list, row } = await openList(page);
   await expect(row("row-2")).toHaveAttribute("data-index", "1");

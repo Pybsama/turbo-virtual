@@ -209,7 +209,10 @@ const endings: Record<string, (host: TurboVirtualListElement) => void> = {
   "the list disconnects": (host) => host.remove(),
   "src changes": (host) => host.setAttribute("src", `${host.getAttribute("src")}&other=1`),
   "its key leaves the list": (host) => {
-    const keys = host.getAttribute("keys")!.split(" ");
+    const keys = host
+      .getAttribute("keys")!
+      .split(/[\t\n\f\r ]+/)
+      .filter(Boolean);
     host.setAttribute("keys", keys.filter((key) => key !== "row-900").join(" "));
   },
 };
