@@ -1029,6 +1029,50 @@ test("a reveal does not wait for a busy Turbo without end", async ({ page }) => 
   expect(requests).toEqual(["/other"]);
 });
 
+const hide = ({ list }: Fixture, hidden = true) =>
+  list.evaluate((host, hidden) => {
+    host.style.display = hidden ? "none" : "";
+  }, hidden);
+
+/** What a promise has brought by now. */
+function settled<T>(promise: Promise<T>): () => T | "pending" {
+  let result: T | "pending" = "pending";
+  void promise.then((value) => (result = value));
+  return () => result;
+}
+
+test("a reveal in a hidden list does not wait for a refresh without end", async ({ page }) => {
+  await page.clock.install();
+  const fixture = await openRecovering(page);
+  await watch(page);
+  const { held, release } = await holdNext(page, "/");
+  const { version } = await fixture.admin("move", { from: 264, to: 270 });
+  const log = settled(revealLog(page));
+  await held;
+  await hide(fixture);
+  await page.clock.fastForward(PATIENCE);
+  await expect.poll(log).toEqual(["stale", "null"]);
+  // The refresh comes after all, and the reader has long been doing something else.
+  release();
+  await expect(fixture.list).toHaveAttribute("version", version);
+  await hide(fixture, false);
+  await expect(fixture.row("row-266")).toHaveAttribute("data-index", "264");
+  await expect(page.locator("#rows > :focus")).toHaveCount(0);
+});
+
+test("a reveal in a hidden list that is stale resolves null by default", async ({ page }) => {
+  const fixture = await openList(page);
+  await watch(page);
+  await fixture.admin("move", { from: 264, to: 270 });
+  await fixture.admin("hold");
+  const first = settled(revealLog(page));
+  await expect.poll(async () => (await fixture.admin("state")).held).toBeGreaterThan(0);
+  await hide(fixture);
+  await fixture.admin("release");
+  await expect.poll(first).toEqual(["stale", "null"]);
+  await expect.poll(settled(revealLog(page))).toEqual(["null"]);
+});
+
 test("a refresh waits until a rejected form is rendered", async ({ page }) => {
   const fixture = await openRecovering(page);
   await watch(page);

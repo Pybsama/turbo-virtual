@@ -173,6 +173,14 @@ export class ReaderPosition {
     reveal?.settle(null);
   }
 
+  /** Ends a reveal that nothing can come of any more. Also for a hidden list, which is not rendered. */
+  settleHopeless(): void {
+    if (!this.#reveal) return;
+    const { isUnavailable, isRefuted, isBeingRefreshed } = this.#options;
+    if (isBeingRefreshed()) return;
+    if (isRefuted() || isUnavailable(this.#reveal.key)) this.release();
+  }
+
   /** Brings the reader back to a place, over the next renders. Null leaves them be. */
   restore(place: Place | null): void {
     const { pending } = this.#place;
@@ -302,14 +310,13 @@ export class ReaderPosition {
   #settleReveal(rows: Map<string, HTMLElement>): void {
     const reveal = this.#reveal;
     if (!reveal) return;
-    const { isPlaceholder, isConfirmed, isUnavailable, isRefuted, isBeingRefreshed } =
-      this.#options;
+    const { isPlaceholder, isConfirmed } = this.#options;
     const row = rows.get(reveal.key);
     if (row && !isPlaceholder(row) && isConfirmed(reveal.key)) {
       this.#reveal = null;
       reveal.settle(row);
-    } else if ((isRefuted() || isUnavailable(reveal.key)) && !isBeingRefreshed()) {
-      this.release();
+    } else {
+      this.settleHopeless();
     }
   }
 }

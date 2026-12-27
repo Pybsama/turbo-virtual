@@ -242,7 +242,8 @@ export class TurboVirtualListElement extends HTMLElement {
     const { signal } = this.#running;
     const staleList = (this.#staleList = new StaleList(this, {
       isStale: () => this.#pages.isStale,
-      onGivenUp: () => this.#render(),
+      // Not by a render, which a hidden list does without.
+      onGivenUp: () => this.#position.settleHopeless(),
       signal,
     }));
     this.#pages = new RowPages({
@@ -499,7 +500,10 @@ export class TurboVirtualListElement extends HTMLElement {
   #render(): void {
     const virtualizer = this.#virtualizer;
     // Hidden, there is no window to work out, so the rows stay as they are.
-    if (!virtualizer || this.#position.isHidden) return;
+    if (!virtualizer || this.#position.isHidden) {
+      this.#position.settleHopeless();
+      return;
+    }
     // Measuring and scrolling report changes while a render is under way.
     this.#renderAgain = true;
     if (this.#rendering) return;
