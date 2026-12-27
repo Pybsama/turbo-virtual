@@ -1,0 +1,41 @@
+version: 2
+
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      dev-dependencies:
+        dependency-type: development
+        update-types:
+          - minor
+          - patch
+        exclude-patterns:
+          # The version of Turbo that the browser tests run against, and that
+          # the README names: an update of its own, to be read on its own.
+          - "@hotwired/turbo"
+    ignore:
+      # The one runtime dependency, pinned exactly because the element relies
+      # on parts of it that are not public. Update it by hand, with a changeset.
+      - dependency-name: "@tanstack/virtual-core"
+    labels:
+      - dependencies
+      # What is left changes nothing in the published package.
+      - skip changeset
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns:
+          - "*"
+    labels:
+      - dependencies
+      - ci
+      - skip changeset
