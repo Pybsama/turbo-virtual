@@ -213,7 +213,12 @@ export async function place(
   return row ? { key: row.key, offset: top - row.top } : null;
 }
 
-/** Polls `place` until key matches and offset is within 1 px. */
+/**
+ * Polls until the row `key` lies `offset` px above the scroller's top edge, within 1 px.
+ *
+ * Measured from that row, not from whichever row `place` names: at an offset of the row's
+ * whole height the same position is the next row at 0, and `place` names that one.
+ */
 export async function expectPlace(
   page: Page,
   key: string,
@@ -222,9 +227,15 @@ export async function expectPlace(
 ): Promise<void> {
   await expect
     .poll(async () => {
-      const actual = await place(page, listId);
-      const near = actual?.key === key && Math.abs(actual.offset - offset) <= 1;
-      return near ? { key, offset } : actual;
+      const { top, bottom, rows } = await measure(page, listId);
+      const row = rows.find((candidate) => candidate.key === key);
+      // In view, or ending at the top edge; a row far outside does not count.
+      const near =
+        row !== undefined &&
+        Math.abs(top - row.top - offset) <= 1 &&
+        row.bottom > top - 1 &&
+        row.top < bottom;
+      return near ? { key, offset } : await place(page, listId);
     })
     .toEqual({ key, offset });
 }
