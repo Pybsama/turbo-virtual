@@ -5,6 +5,7 @@ import { config } from "@hotwired/turbo";
 import "turbo-virtual";
 import "./controls.ts";
 import "./go-to.ts";
+import "./retry.ts";
 import { startStale } from "./stale.ts";
 import { startStatus } from "./status.ts";
 

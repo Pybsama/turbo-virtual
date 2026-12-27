@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { lists, PAGE_SIZE, type ListName, type Mailbox } from "./mailbox.ts";
 import { setNotice, takeNotice } from "./notice.ts";
+import { heldCount, hold, isRowsMode, release, rowsMode, setRowsMode } from "./settings.ts";
 import {
   basicPage,
   frameListPage,
@@ -8,6 +9,7 @@ import {
   indexPage,
   listSettings,
   livePage,
+  logPage,
   rowsHtml,
   stalePage,
   withoutTurboPage,
@@ -25,15 +27,20 @@ const PAGES = new Map<string, (settings: ListSettings, notice: string) => string
   ["/frame/list", frameListPage],
   ["/stale", stalePage],
   ["/without-turbo", withoutTurboPage],
+  ["/log", logPage],
 ]);
 
 /** How far away a message is moved. */
 const FAR = 2_000;
 
-/** Changes of a list as a whole. */
-const CHANGES = new Map<string, (list: Mailbox) => void>([
-  ["/mailbox/add", (list) => list.add()],
-  ["/mailbox/shuffle", (list) => list.shuffle()],
+/** How long rows take when they are slow, in ms. */
+const SLOW = 800;
+
+/** Changes of a list as a whole. Each answers whether it was made. */
+const CHANGES = new Map<string, (list: Mailbox, form: URLSearchParams) => boolean>([
+  ["/mailbox/add", (list) => list.add() !== undefined],
+  ["/mailbox/append", append],
+  ["/mailbox/shuffle", (list) => (list.shuffle(), true)],
 ]);
 
 /** Changes that mean one message. Each answers whether the list has it. */
@@ -60,6 +67,9 @@ export function handler(
     if (page) return html(response, 200, page(listSettings(searchParams), takeNotice()));
     if (pathname === "/rows") return rows(response, searchParams);
     if (pathname === "/order") return order(response, searchParams);
+    if (pathname === "/settings") {
+      return json(response, { rows: rowsMode(), held: heldCount() });
+    }
   }
   if (request.method === "POST" && !isFromOwnPage(request)) return html(response, 403, "");
   if (request.method === "POST" && (CHANGES.has(pathname) || MESSAGE_CHANGES.has(pathname))) {
@@ -67,9 +77,25 @@ export function handler(
   }
   if (request.method === "POST" && pathname === "/mailbox/reset") {
     return readForm(request, response, () => {
+      // First: rows that were held belong to the order from before the reset.
+      setRowsMode("normal");
       lists.mailbox.reset();
       lists.log.reset();
       setNotice("");
+      changed(request, response);
+    });
+  }
+  if (request.method === "POST" && pathname === "/settings") {
+    return readForm(request, response, (form) => {
+      const mode = form.get("rows") ?? "";
+      if (!isRowsMode(mode)) return html(response, 400, "");
+      setRowsMode(mode);
+      changed(request, response);
+    });
+  }
+  if (request.method === "POST" && pathname === "/settings/release") {
+    return readForm(request, response, () => {
+      release();
       changed(request, response);
     });
   }
@@ -104,6 +130,11 @@ function html(
   response.end(body);
 }
 
+function json(response: ServerResponse, value: unknown): void {
+  response.writeHead(200, { "Content-Type": "application/json" });
+  response.end(JSON.stringify(value));
+}
+
 function isListName(name: string): name is ListName {
   return Object.hasOwn(lists, name);
 }
@@ -115,9 +146,28 @@ function rows(response: ServerResponse, query: URLSearchParams): void {
   const offset = query.get("offset") ?? "";
   if (!/^\d+$/.test(offset) || Number(offset) % PAGE_SIZE !== 0) return html(response, 400, "");
   const list = lists[name];
-  html(response, 200, rowsHtml(list, Number(offset)), {
-    "X-Turbo-Virtual-Version": list.version,
-  });
+  const answer = () =>
+    html(response, 200, rowsHtml(list, Number(offset)), {
+      "X-Turbo-Virtual-Version": list.version,
+    });
+  // A server of your own only needs the last of these.
+  switch (rowsMode()) {
+    case "failing":
+      response.writeHead(503, { "Content-Type": "text/plain; charset=utf-8" });
+      response.end("Rows are set to fail.");
+      return;
+    case "slow": {
+      const timer = setTimeout(answer, SLOW);
+      response.on("close", () => clearTimeout(timer));
+      return;
+    }
+    case "held":
+      // Also when the reader has scrolled on, and the list has given the request up.
+      response.on("close", hold(answer));
+      return;
+    case "normal":
+      answer();
+  }
 }
 
 /** The order of a list and its version, for a script that sets both itself. */
@@ -125,8 +175,7 @@ function order(response: ServerResponse, query: URLSearchParams): void {
   const name = query.get("list") ?? "";
   if (!isListName(name)) return html(response, 404, "");
   const { keys, version } = lists[name];
-  response.writeHead(200, { "Content-Type": "application/json" });
-  response.end(JSON.stringify({ keys: keys.join(" "), version }));
+  json(response, { keys: keys.join(" "), version });
 }
 
 /** Changes a list as the path says, or refuses to. */
@@ -140,14 +189,19 @@ function change(
   if (!isListName(name)) return html(response, 404, "");
   const list = lists[name];
   const changeMessage = MESSAGE_CHANGES.get(pathname);
-  if (!changeMessage) {
-    CHANGES.get(pathname)!(list);
-    return changed(request, response);
-  }
+  if (!changeMessage) return changed(request, response, CHANGES.get(pathname)!(list, form));
   // "The top message" was read off an order. In another one the reader would see
   // something else there, so the change is not made, whatever the id.
   const done = form.get("version") === list.version && changeMessage(list, form.get("id") ?? "");
   changed(request, response, done);
+}
+
+/** Adds `count` messages at the end: 5 if the form does not say, and at most 100. */
+function append(list: Mailbox, form: URLSearchParams): boolean {
+  const count = Number(form.get("count") ?? 5);
+  if (!Number.isInteger(count) || count < 1 || count > 100) return false;
+  list.append(count);
+  return true;
 }
 
 /** Moves a message far down the list, or far up where the list ends before that. */

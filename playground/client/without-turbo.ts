@@ -4,6 +4,7 @@ import "./playground.css";
 import "turbo-virtual";
 import { setBringList } from "./controls.ts";
 import "./go-to.ts";
+import "./retry.ts";
 import { startStatus } from "./status.ts";
 
 startStatus();

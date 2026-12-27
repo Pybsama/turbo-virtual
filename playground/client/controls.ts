@@ -39,11 +39,14 @@ export function setBringList(bring: () => Promise<boolean>): void {
 document.addEventListener("click", async (event) => {
   const button = (event.target as Element).closest<HTMLButtonElement>("button[data-fetch]");
   if (!button) return;
-  const outcome = await post(button.dataset["fetch"]!);
+  const path = button.dataset["fetch"]!;
+  const outcome = await post(path);
   // The reader may have gone to another page, whose status line and frame are not for this.
   if (!button.isConnected) return;
   say(SAID[outcome]);
-  if (outcome === "refused") return;
+  // "Release held rows" leaves the list as it is. A reload would ask for the rows in view
+  // again, and the server would hold those too.
+  if (outcome === "refused" || !path.startsWith("/mailbox/")) return;
   const frame = document.querySelector<Frame>("turbo-frame#mailbox");
   if (outcome === "made") {
     // Where the list is not in a frame, the page goes on showing the old order.
@@ -115,7 +118,8 @@ function reload(frame: Frame): Promise<boolean | null> {
 }
 
 function say(text: string): void {
-  const line = document.getElementById("change-status");
+  // The basic page has only the line of its form.
+  const line = document.getElementById("change-status") ?? document.getElementById("go-to-status");
   if (line) line.textContent = text;
 }
 

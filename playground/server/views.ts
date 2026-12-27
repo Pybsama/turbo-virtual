@@ -1,4 +1,5 @@
 import { lists, PAGE_SIZE, type ListName, type Mailbox, type Message } from "./mailbox.ts";
+import { ROWS_MODES, rowsMode } from "./settings.ts";
 
 export const SCENARIOS = [
   {
@@ -48,7 +49,7 @@ export function escape(text: string): string {
 function link(href: string, text: string, current: string): string {
   const mark = href === current ? ' aria-current="page"' : "";
   // Once loaded, Turbo stays for the life of the document, so that page needs a new one.
-  const leave = href === "/without-turbo" ? ' data-turbo="false"' : "";
+  const leave = href.split("?")[0] === "/without-turbo" ? ' data-turbo="false"' : "";
   return `<a href="${escape(href)}"${mark}${leave}>${escape(text)}</a>`;
 }
 
@@ -73,12 +74,40 @@ const STATUS_PANEL = `<aside id="status" aria-labelledby="status-title" data-tur
 <ol data-status="events"></ol>
 </aside>`;
 
+/**
+ * What every page with a list has beside it. It works without Turbo too. "Release held rows"
+ * is no form: the refresh after one asks for the rows in view again, and they would be held.
+ */
+function controls(path: string, settings: ListSettings): string {
+  const options = Object.entries(ROWS_MODES).map(
+    ([mode, label]) =>
+      `<option value="${escape(mode)}"${mode === rowsMode() ? " selected" : ""}>${escape(label)}</option>`,
+  );
+  const other = `${path}${listQuery({ ...settings, announce: !settings.announce })}`;
+  // Without autocomplete: a browser would bring back an earlier choice on a reload.
+  return `<section id="controls" aria-labelledby="controls-title">
+<h2 id="controls-title">Controls</h2>
+<form method="post" action="/settings">
+<label>Rows answer <select id="rows-answer" name="rows" autocomplete="off">
+${options.join("\n")}
+</select></label>
+<button>Apply</button>
+</form>
+<div class="changes">
+${fetchButton("/settings/release", "Release held rows")}
+<form method="post" action="/mailbox/reset"><button>Reset</button></form>
+<button type="button" id="retry" hidden>Retry</button>
+</div>
+<p>${link(other, `Announce position: ${settings.announce ? "on" : "off"}`, "")} (unverified with screen readers)</p>
+</section>`;
+}
+
 export function layout(options: {
   title: string;
   path: string;
   turbo?: boolean;
-  /** Whether the page has a list, for the status panel to report on. */
-  status?: boolean;
+  /** The settings of a page that has a list. It gets the controls and the status panel. */
+  list?: ListSettings;
   body: string;
 }): string {
   const entry = options.turbo === false ? "/client/without-turbo.ts" : "/client/main.ts";
@@ -107,7 +136,7 @@ ${navigation}
 <main>
 ${options.body}
 </main>
-${options.status ? STATUS_PANEL : ""}
+${options.list ? `<div class="side">\n${controls(options.path, options.list)}\n${STATUS_PANEL}\n</div>` : ""}
 </div>
 </body>
 </html>
@@ -186,8 +215,9 @@ export function listHtml(name: ListName, options: ListSettings & { anchor?: "end
     options.recover && `recover="auto"`,
     options.announce && "announce-position",
   ];
+  const unit = name === "log" ? "lines" : "messages";
   return `<turbo-virtual-list ${attributes.filter(Boolean).join(" ")}>
-<p class="summary"><span id="count">${list.size.toLocaleString("en-US")}</span> messages</p>
+<p class="summary"><span id="count">${list.size.toLocaleString("en-US")}</span> ${unit}</p>
 <ul id="rows" role="list" data-turbo-virtual-list>
 ${rowsHtml(list, inline)}
 </ul>
@@ -206,23 +236,23 @@ const GO_TO = `<form id="go-to">
 </form>
 <p id="go-to-status" role="status"></p>`;
 
-export function basicPage(): string {
+export function basicPage(settings: ListSettings): string {
   return layout({
     title: "Basic - turbo-virtual playground",
     path: "/basic",
-    status: true,
+    list: settings,
     body: `<h1>Basic</h1>
 <p>The mailbox has 10,000 messages, and only those near the view are in the DOM. Scroll, and the others arrive as pages of HTML. Or go straight to one by its id, from msg_1 to msg_10000.</p>
 ${GO_TO}
-${listHtml("mailbox")}`,
+${listHtml("mailbox", settings)}`,
   });
 }
 
-/** A form that changes the mailbox, with one button. */
+/** A form that changes a list, the mailbox unless told otherwise, with one button. */
 function changeForm(
   action: string,
   label: string,
-  options: { topMessage?: boolean; after?: number } = {},
+  options: { list?: ListName; topMessage?: boolean; after?: number } = {},
 ): string {
   // The script fills these in as the form is submitted.
   const target = options.topMessage
@@ -233,16 +263,16 @@ function changeForm(
       ? `<button>${escape(label)}</button>`
       : `<button type="button" data-submit-after="${options.after}">${escape(label)}</button>`;
   return `<form method="post" action="/mailbox/${action}" data-change${options.topMessage ? " data-top-message" : ""}>
-<input type="hidden" name="list" value="mailbox">${target}
+<input type="hidden" name="list" value="${options.list ?? "mailbox"}">${target}
 ${button}
 </form>`;
 }
 
-export function livePage(_settings: ListSettings, notice: string): string {
+export function livePage(settings: ListSettings, notice: string): string {
   return layout({
     title: "Live changes - turbo-virtual playground",
     path: "/live",
-    status: true,
+    list: settings,
     body: `<h1>Live changes</h1>
 <p>Scroll to somewhere in the middle, then change the list. Each button is a plain form: the server makes the change and redirects back to this page, and Turbo morphs it. The message at the top of the view stays there, unless you remove it; at the very start, the list stays at its start. When that message itself moves, the view goes with it, so the messages around it are others. The star button adds or removes a star, which changes a message but not the order, so the version stays the same.</p>
 <div class="changes">
@@ -263,7 +293,7 @@ ${changeForm("shuffle", "Shuffle")}
 <div class="changes">
 ${changeForm("shuffle", "Change this list in 3 seconds", { after: 3000 })}
 </div>
-${listHtml("mailbox")}`,
+${listHtml("mailbox", settings)}`,
   });
 }
 
@@ -278,7 +308,7 @@ export function framePage(settings: ListSettings): string {
   return layout({
     title: "In a Turbo Frame - turbo-virtual playground",
     path: "/frame",
-    status: true,
+    list: settings,
     body: `<h1>In a Turbo Frame</h1>
 <p>The list is in a Turbo Frame that loads it from a URL of its own. Scroll to somewhere in the middle, then change the list. Each button has a script send the change and reload the frame. The rest of the page stays as it is, and with <code>refresh="morph"</code> on the frame the message at the top of the view stays there too.</p>
 <div class="changes">
@@ -313,7 +343,7 @@ export function stalePage(settings: ListSettings): string {
   return layout({
     title: "Out of date - turbo-virtual playground",
     path: "/stale",
-    status: true,
+    list: settings,
     body: `<h1>Out of date</h1>
 <p>Change the list behind this page, as another tab would, and then scroll to rows that have not loaded. The rows that arrive belong to another version, so the list knows that it is out of date. It says so once, with the event <code>turbo-virtual:stale</code>, and somebody has to refresh it.</p>
 <nav aria-label="Who refreshes">
@@ -333,14 +363,14 @@ ${listHtml("mailbox", settings)}`,
   });
 }
 
-export function withoutTurboPage(): string {
+export function withoutTurboPage(settings: ListSettings): string {
   return layout({
     title: "Without Turbo - turbo-virtual playground",
     path: "/without-turbo",
     turbo: false,
-    status: true,
+    list: settings,
     body: `<h1>Without Turbo</h1>
-<p>Turbo on this page: <span id="has-turbo"></span> <a id="reload" href="/without-turbo" data-turbo="false" hidden>Reload without it</a></p>
+<p>Turbo on this page: <span id="has-turbo"></span> <a id="reload" href="${escape(`/without-turbo${listQuery(settings)}`)}" data-turbo="false" hidden>Reload without it</a></p>
 <p>The list scrolls and fetches rows as on the other pages. To follow a change on the server, a script fetches the new order and sets the <code>keys</code> and the <code>version</code> of the list. Scroll to somewhere in the middle first: the message at the top of the view then stays there. At the very start, the list stays at its start.</p>
 <p>Two things are lost without Turbo:</p>
 <ul>
@@ -353,6 +383,21 @@ ${fetchButton("/mailbox/shuffle", "Shuffle on the server")}
 <button type="button" id="load-order">Load the new order</button>
 </div>
 <p id="change-status" role="status"></p>
-${listHtml("mailbox")}`,
+${listHtml("mailbox", settings)}`,
+  });
+}
+
+export function logPage(settings: ListSettings): string {
+  return layout({
+    title: "Opens at the end - turbo-virtual playground",
+    path: "/log",
+    list: settings,
+    body: `<h1>Opens at the end</h1>
+<p>A log of 3,000 lines, the newest last. With <code>anchor="end"</code> the list opens at its end, and the server renders the last page of rows into the page instead of the first. Append lines while you are at the end, and the new ones come into view. Scroll up and append again: the line at the top of the view stays there. This works only where the element is its own scroller, as here: with <code>scroller</code> set, the list opens at its start.</p>
+<div class="changes">
+${changeForm("append", "Append 5 lines", { list: "log" })}
+</div>
+<p id="change-status" role="status"></p>
+${listHtml("log", { ...settings, anchor: "end" })}`,
   });
 }

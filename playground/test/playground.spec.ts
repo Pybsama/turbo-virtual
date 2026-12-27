@@ -5,6 +5,7 @@ import {
   type APIResponse,
   type Locator,
   type Page,
+  type Request,
 } from "@playwright/test";
 import { expectPlace, goTo, place } from "../../test/browser/helpers.ts";
 
@@ -69,8 +70,9 @@ test("the index lists the six scenarios, and the element is defined", async ({ p
   expect(await page.evaluate(() => typeof window.Turbo)).toBe("object");
 });
 
-// Later tasks add their page here.
-for (const path of ["/basic", "/live", "/frame", "/stale", "/without-turbo"]) {
+const FROM_THE_START = ["/basic", "/live", "/frame", "/stale", "/without-turbo"];
+
+for (const path of FROM_THE_START) {
   test(`${path} windows its list`, async ({ page }) => {
     const found = complaints(page);
     await page.goto(path);
@@ -90,6 +92,39 @@ for (const path of ["/basic", "/live", "/frame", "/stale", "/without-turbo"]) {
     expect(found).toEqual([]);
   });
 }
+
+/** The first and the last key of the list, in its own order. */
+async function endKeys(page: Page): Promise<{ first: string; last: string }> {
+  const keys = (await page.locator("#list").getAttribute("keys"))!.split(" ");
+  return { first: keys[0]!, last: keys.at(-1)! };
+}
+
+test("/log windows its list from the end", async ({ page }) => {
+  const found = complaints(page);
+  await page.goto("/log");
+  const { first } = await endKeys(page);
+  await expect(status(page, "total")).toHaveText("3000");
+  await expectAtEnd(page);
+  await expect(page.locator(`[id="${first}"]`)).not.toBeAttached();
+  expect(await page.locator("#rows > *").count()).toBeLessThan(150);
+
+  await page.locator("#list").hover({ position: { x: 5, y: 300 } });
+  await expect
+    .poll(
+      async () => {
+        const top = await topIndex(page);
+        if (top > 20) await page.mouse.wheel(0, -60_000);
+        return top;
+      },
+      // It takes some eight turns of the wheel, too many for the usual pauses.
+      { intervals: [100] },
+    )
+    .toBeLessThanOrEqual(20);
+  await expect(page.locator("#rows > :not([id])")).toHaveCount(0);
+  await expect(page.locator(`[id="${first}"] .subject`)).not.toBeEmpty();
+  expect(await page.locator("#rows > *").count()).toBeLessThan(150);
+  expect(found).toEqual([]);
+});
 
 test("a message's text is never read as HTML", async ({ page }) => {
   await page.goto("/basic");
@@ -172,53 +207,6 @@ test("reset sends a form back to its page, and never to another origin", async (
   // A path that a browser would read as another host.
   expect(await reset(`${origin}//example.com/`)).toBe("/");
 });
-
-/** A request for a change, with headers of its own, that does not follow a redirect. */
-function postFrom(
-  request: APIRequestContext,
-  path: string,
-  headers: Record<string, string>,
-): Promise<APIResponse> {
-  return request.post(path, { headers, form: {}, maxRedirects: 0 });
-}
-
-for (const path of ["/mailbox/reset", "/mailbox/shuffle"]) {
-  test(`${path} refuses a page of another site`, async ({ request }) => {
-    const version = async () => {
-      const rows = await request.get("/rows?list=mailbox&offset=0");
-      return rows.headers()["x-turbo-virtual-version"];
-    };
-    const before = await version();
-    const foreign: Record<string, string>[] = [
-      { origin: "http://evil.example" },
-      { origin: "null" },
-      { origin: "https://127.0.0.1:4610" },
-      { origin: "http://127.0.0.1:4600" },
-      { origin: "http://localhost:4610" },
-      { "sec-fetch-site": "cross-site" },
-      { "sec-fetch-site": "same-site" },
-      // A name that the other site has pointed at this machine.
-      { host: "evil.example:4610", origin: "http://evil.example:4610" },
-    ];
-    for (const headers of foreign) {
-      const name = JSON.stringify(headers);
-      expect((await postFrom(request, path, headers)).status(), name).toBe(403);
-      expect(await version(), name).toBe(before);
-    }
-
-    const own: Record<string, string>[] = [
-      {},
-      { origin },
-      { host: "localhost:4610", origin: "http://localhost:4610" },
-      { "sec-fetch-site": "same-origin" },
-      { "sec-fetch-site": "none" },
-    ];
-    for (const headers of own) {
-      const response = await postFrom(request, path, headers);
-      expect(response.status(), JSON.stringify(headers)).toBe(303);
-    }
-  });
-}
 
 test("a body that is too large is refused", async ({ request }) => {
   const response = await request.post("/mailbox/reset", {
@@ -1036,6 +1024,18 @@ test("a refresh that the reader leaves says nothing on the next page", async ({ 
   await expect(page.locator("#change-status")).toBeEmpty();
 });
 
+test("a release whose answer is lost says no more than that", async ({ page, request }) => {
+  await page.goto("/basic");
+  expect(await answerRows(request, "held")).toBe(204);
+  await page.locator("#list").evaluate((host) => (host.scrollTop = 52_000));
+  await expect.poll(async () => (await settings(request)).held).toBeGreaterThan(0);
+  await loseAnswer(page, "/settings/release");
+  await page.getByRole("button", { name: "Release held rows" }).click();
+  await expect(page.getByRole("status")).toHaveText(NO_ANSWER);
+  await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+  expect((await settings(request)).held).toBe(0);
+});
+
 /** Counts the `turbo-virtual:stale` events from now on, across renders of the page. */
 async function staleEvents(page: Page): Promise<() => Promise<number>> {
   const seen = await page.evaluateHandle(() => {
@@ -1242,4 +1242,360 @@ test("the count on the page follows the order that is loaded", async ({ page, re
     await expect(summary).toHaveText(`${keys.length.toLocaleString("en-US")} messages`);
     await expect(status(page, "total")).toHaveText(String(keys.length));
   }
+});
+
+/** Polls until the last row of the list ends where the list's view does. */
+async function expectAtEnd(page: Page): Promise<void> {
+  const { last } = await endKeys(page);
+  await expect
+    .poll(() =>
+      page.locator("#list").evaluate((host, last) => {
+        const row = document.getElementById(last);
+        const end = host.getBoundingClientRect().top + host.clientTop + host.clientHeight;
+        return row ? Math.abs(row.getBoundingClientRect().bottom - end) : null;
+      }, last),
+    )
+    .toBeLessThanOrEqual(1);
+}
+
+test("a log opens at its end and stays there when lines arrive", async ({ page }) => {
+  const found = complaints(page);
+  await page.goto("/log");
+  await expectAtEnd(page);
+  const append = page.getByRole("button", { name: "Append 5 lines" });
+
+  // The third time, the last page of the list has too few rows to fill the view.
+  for (const size of [3005, 3010, 3015]) {
+    const { last } = await endKeys(page);
+    expect(await renderAfter(page, () => append.click())).toBe("morph");
+    await expect(status(page, "total")).toHaveText(String(size));
+    expect((await endKeys(page)).last).not.toBe(last);
+    await expect(page.locator("#rows > :not([id])")).toHaveCount(0);
+    await expectAtEnd(page);
+  }
+  expect(found).toEqual([]);
+});
+
+test("a reader who has scrolled up in the log stays put", async ({ page }) => {
+  await page.goto("/log");
+  await goTo(page, "log_1500", 30);
+  const append = page.getByRole("button", { name: "Append 5 lines" });
+  expect(await renderAfter(page, () => append.click())).toBe("morph");
+  await expect(status(page, "total")).toHaveText("3005");
+  await expect(page.locator("#rows > :not([id])")).toHaveCount(0);
+  await expectPlace(page, "log_1500", 30);
+});
+
+test("append adds as many lines as it is asked to", async ({ request }) => {
+  const total = async () => {
+    const response = await request.get("/order?list=log");
+    return ((await response.json()) as { keys: string }).keys.split(" ").length;
+  };
+  expect(await change(request, "append", { list: "log", count: "2" })).toBe(204);
+  expect(await total()).toBe(3002);
+  for (const count of ["0", "-1", "1.5", "many", "1000000"]) {
+    expect(await change(request, "append", { list: "log", count }), count).toBe(409);
+  }
+  expect(await total()).toBe(3002);
+});
+
+/** How rows answer now, and how many requests for them wait. */
+async function settings(request: APIRequestContext): Promise<{ rows: string; held: number }> {
+  return (await request.get("/settings")).json();
+}
+
+/** Sets how rows answer, as a script does, and answers the status. */
+async function answerRows(request: APIRequestContext, rows: string): Promise<number> {
+  const headers = { accept: "application/json" };
+  return (await request.post("/settings", { headers, form: { rows } })).status();
+}
+
+/** Counts the requests of the page that have no answer yet, from now on. */
+function waitingRequests(page: Page): () => number {
+  const waiting = new Set<Request>();
+  page.on("request", (sent) => waiting.add(sent));
+  page.on("requestfinished", (sent) => waiting.delete(sent));
+  page.on("requestfailed", (sent) => waiting.delete(sent));
+  return () => waiting.size;
+}
+
+/** Waits until every request is answered, and no frame after that has led to another. */
+async function settle(page: Page, waiting: () => number): Promise<void> {
+  await expect.poll(waiting).toBe(0);
+  await page.evaluate(async () => {
+    for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+  });
+  await expect.poll(waiting).toBe(0);
+}
+
+/** Chooses how rows answer with the controls of the page. */
+async function choose(page: Page, rows: string): Promise<void> {
+  await page.getByLabel("Rows answer").selectOption(rows);
+  await renderAfter(page, () => page.getByRole("button", { name: "Apply" }).click());
+}
+
+/**
+ * Starts a request for rows, and waits until the server holds it: else it could arrive
+ * after what is to answer it. The response is in an object, as `await` would wait for it.
+ */
+async function heldRows(request: APIRequestContext): Promise<{ response: Promise<APIResponse> }> {
+  expect(await answerRows(request, "held")).toBe(204);
+  const response = request.get("/rows?list=mailbox&offset=320");
+  await expect.poll(async () => (await settings(request)).held).toBe(1);
+  return { response };
+}
+
+for (const path of [...FROM_THE_START, "/log"]) {
+  test(`${path} has the controls`, async ({ page, request }) => {
+    await page.goto(`${path}?announce=1`);
+    const select = page.getByLabel("Rows answer");
+    await expect(select).toHaveValue("normal");
+
+    // Without Turbo each is an ordinary navigation, and not a morph.
+    const press = async (name: string) => {
+      const loaded = page.waitForResponse(`**${path}?announce=1`);
+      await page.getByRole("button", { name, exact: true }).click();
+      await loaded;
+    };
+    await select.selectOption("slow");
+    await press("Apply");
+    await expect.poll(() => settings(request)).toEqual({ rows: "slow", held: 0 });
+    await expect(select).toHaveValue("slow");
+    const released = page.waitForResponse("**/settings/release");
+    await page.getByRole("button", { name: "Release held rows" }).click();
+    expect((await released).status()).toBe(204);
+    await expect(select).toHaveValue("slow");
+    await press("Reset");
+    await expect(select).toHaveValue("normal");
+    expect((await settings(request)).rows).toBe("normal");
+
+    await expect(page).toHaveURL(`${path}?announce=1`);
+    await expect(page.locator("#list")).toHaveAttribute("announce-position");
+    await expect(page.locator("#rows > [aria-setsize]")).not.toHaveCount(0);
+    await page.getByRole("link", { name: "Announce position: on" }).click();
+    await expect(page).toHaveURL(path);
+    await expect(page.getByRole("link", { name: "Announce position: off" })).toBeVisible();
+    await expect(page.locator("#list")).not.toHaveAttribute("announce-position");
+  });
+}
+
+test("the settings refuse what they do not know", async ({ request }) => {
+  expect(await answerRows(request, "failing")).toBe(204);
+  for (const rows of ["", "nope", "toString"]) {
+    expect(await answerRows(request, rows), rows).toBe(400);
+  }
+  expect(await settings(request)).toEqual({ rows: "failing", held: 0 });
+  const failed = await request.get("/rows?list=mailbox&offset=32");
+  expect(failed.status()).toBe(503);
+  expect(failed.headers()["content-type"]).toBe("text/plain; charset=utf-8");
+});
+
+test("slow rows take their time", async ({ request }) => {
+  expect(await answerRows(request, "slow")).toBe(204);
+  const start = performance.now();
+  const response = await request.get("/rows?list=mailbox&offset=32");
+  expect(performance.now() - start).toBeGreaterThanOrEqual(790);
+  expect((await response.text()).match(/<li /g)).toHaveLength(32);
+});
+
+test("held rows show placeholders until they are released", async ({ page, request }) => {
+  const waiting = waitingRequests(page);
+  await page.goto("/basic");
+  await choose(page, "held");
+  await page.locator("#list").evaluate((host) => (host.scrollTop = 52_000));
+  const placeholders = page.locator("#rows > .placeholder");
+  await expect(placeholders).not.toHaveCount(0);
+  await expect.poll(async () => (await settings(request)).held).toBeGreaterThan(0);
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 500)));
+  await expect(placeholders).not.toHaveCount(0);
+
+  await page.getByRole("button", { name: "Release held rows" }).click();
+  await expect(placeholders).toHaveCount(0);
+  expect(await topIndex(page)).toBeGreaterThan(200);
+  await expect(page.locator(`[id="${(await place(page))!.key}"] .subject`)).not.toBeEmpty();
+  // Nothing asks for the same rows again, which the server would hold once more.
+  await settle(page, waiting);
+  expect(await settings(request)).toEqual({ rows: "held", held: 0 });
+
+  await page.locator("#list").evaluate((host) => (host.scrollTop = 150_000));
+  await expect.poll(async () => (await settings(request)).held).toBeGreaterThan(0);
+  await expect(placeholders).not.toHaveCount(0);
+
+  // The refresh that comes with a change of mode asks for rows too, and has them at once.
+  await choose(page, "normal");
+  await expect(placeholders).toHaveCount(0);
+  await settle(page, waiting);
+  expect(await settings(request)).toEqual({ rows: "normal", held: 0 });
+});
+
+for (const path of ["/frame", "/without-turbo"]) {
+  test(`${path} releases held rows without a refresh`, async ({ page, request }) => {
+    const waiting = waitingRequests(page);
+    await page.goto(path);
+    await expect(page.locator("#list")).toBeAttached();
+    expect(await answerRows(request, "held")).toBe(204);
+    await page.locator("#list").evaluate((host) => (host.scrollTop = 52_000));
+    await expect(page.locator("#rows > .placeholder")).not.toHaveCount(0);
+    await expect.poll(async () => (await settings(request)).held).toBeGreaterThan(0);
+
+    await page.getByRole("button", { name: "Release held rows" }).click();
+    await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+    await settle(page, waiting);
+    expect(await settings(request)).toEqual({ rows: "held", held: 0 });
+    expect(await topIndex(page)).toBeGreaterThan(200);
+  });
+}
+
+test("rows that fail offer to try again", async ({ page, request }) => {
+  await page.goto("/basic");
+  const retry = page.getByRole("button", { name: "Retry" });
+  await expect(retry).toBeHidden();
+  await choose(page, "failing");
+  await page.locator("#list").evaluate((host) => (host.scrollTop = 50_000));
+  await expect(status(page, "events").getByText(/^error at offset [1-9]\d*$/)).not.toHaveCount(0);
+  await expect(retry).toBeVisible();
+
+  // Still failing: the button stays.
+  const failures = page.waitForResponse("**/rows?*");
+  await retry.click();
+  expect((await failures).status()).toBe(503);
+  await expect(retry).toBeVisible();
+  const placeholders = page.locator("#rows > .placeholder");
+  await expect(placeholders).not.toHaveCount(0);
+
+  // Not with the select on this page: that refreshes the list, which asks again by itself.
+  expect(await answerRows(request, "normal")).toBe(204);
+  await retry.focus();
+  await page.keyboard.press("Enter");
+  await expect(placeholders).toHaveCount(0);
+  await expect(retry).toBeHidden();
+  await expect(page.getByLabel("Rows answer")).toBeFocused();
+});
+
+test("a refresh asks again for rows that failed", async ({ page }) => {
+  await page.goto("/basic");
+  const retry = page.getByRole("button", { name: "Retry" });
+  await choose(page, "failing");
+  await page.locator("#list").evaluate((host) => (host.scrollTop = 50_000));
+  await expect(retry).toBeVisible();
+  await choose(page, "normal");
+  await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+  await expect(retry).toBeHidden();
+});
+
+test("reset answers held rows and goes back to normal", async ({ request }) => {
+  const rows = await heldRows(request);
+  expect(await change(request, "reset")).toBe(204);
+  const response = await rows.response;
+  expect(response.status()).toBe(200);
+  expect((await response.text()).match(/<li /g)).toHaveLength(32);
+  expect(await settings(request)).toEqual({ rows: "normal", held: 0 });
+});
+
+test("a change of mode answers held rows", async ({ request }) => {
+  const rows = await heldRows(request);
+  expect(await answerRows(request, "normal")).toBe(204);
+  expect((await rows.response).status()).toBe(200);
+  expect(await settings(request)).toEqual({ rows: "normal", held: 0 });
+});
+
+/** A request for a change, with headers of its own, that does not follow a redirect. */
+function postFrom(
+  request: APIRequestContext,
+  path: string,
+  headers: Record<string, string>,
+): Promise<APIResponse> {
+  const form = { rows: "slow" };
+  return request.post(path, { headers, form, maxRedirects: 0 });
+}
+
+const CHANGING = ["/mailbox/reset", "/mailbox/shuffle", "/settings", "/settings/release"];
+
+for (const path of CHANGING) {
+  test(`${path} refuses a page of another site`, async ({ request }) => {
+    const rows = await heldRows(request);
+    const before = await order(request);
+    const foreign: Record<string, string>[] = [
+      { origin: "http://evil.example" },
+      { origin: "null" },
+      { origin: "https://127.0.0.1:4610" },
+      { origin: "http://127.0.0.1:4600" },
+      { origin: "http://localhost:4610" },
+      { "sec-fetch-site": "cross-site" },
+      { "sec-fetch-site": "same-site" },
+      // A name that the other site has pointed at this machine.
+      { host: "evil.example:4610", origin: "http://evil.example:4610" },
+    ];
+    for (const headers of foreign) {
+      const name = JSON.stringify(headers);
+      expect((await postFrom(request, path, headers)).status(), name).toBe(403);
+      expect(await order(request), name).toEqual(before);
+      expect(await settings(request), name).toEqual({ rows: "held", held: 1 });
+    }
+    expect(await answerRows(request, "normal")).toBe(204);
+    await rows.response;
+
+    const own: Record<string, string>[] = [
+      {},
+      { origin },
+      { host: "localhost:4610", origin: "http://localhost:4610" },
+      { "sec-fetch-site": "same-origin" },
+      { "sec-fetch-site": "none" },
+    ];
+    for (const headers of own) {
+      const response = await postFrom(request, path, headers);
+      expect(response.status(), JSON.stringify(headers)).toBe(303);
+    }
+  });
+}
+
+test("a held request whose reader has gone is forgotten", async ({ page, request }) => {
+  await page.goto("/");
+  expect(await answerRows(request, "held")).toBe(204);
+  const reader = await page.evaluateHandle(() => {
+    const reader = new AbortController();
+    fetch("/rows?list=mailbox&offset=320", { signal: reader.signal }).catch(() => {});
+    return reader;
+  });
+  await expect.poll(async () => (await settings(request)).held).toBe(1);
+  await reader.evaluate((reader) => reader.abort());
+  await expect.poll(async () => (await settings(request)).held).toBe(0);
+});
+
+test("announce position is on only when asked for, and survives a change", async ({ page }) => {
+  await page.goto("/live");
+  const list = page.locator("#list");
+  await expect(list).not.toHaveAttribute("announce-position");
+  await expect(page.locator("#rows > [aria-setsize]")).toHaveCount(0);
+  await page.getByRole("link", { name: "Announce position" }).click();
+  await expect(page).toHaveURL("/live?announce=1");
+  await expect(list).toHaveAttribute("announce-position");
+  await expect(page.locator('#rows > [aria-setsize="10000"]')).not.toHaveCount(0);
+
+  expect(await renderAfter(page, () => page.getByRole("button", { name: "Shuffle" }).click())).toBe(
+    "morph",
+  );
+  await expect(page).toHaveURL("/live?announce=1");
+  await expect(list).toHaveAttribute("announce-position");
+  await expect(page.locator('#rows > [aria-setsize="10000"]')).not.toHaveCount(0);
+});
+
+test("the frame passes announce position on to its list", async ({ page }) => {
+  await page.goto("/frame?announce=1");
+  const frame = page.locator("turbo-frame#mailbox");
+  const list = frame.locator("#list");
+  const announced = page.locator('#rows > [aria-setsize="10000"]');
+  await expect(frame).toHaveAttribute("src", /\/frame\/list\?announce=1$/);
+  await expect(list).toHaveAttribute("announce-position");
+  await expect(announced).not.toHaveCount(0);
+  const version = (await list.getAttribute("version"))!;
+
+  await page.getByRole("button", { name: "Shuffle" }).click();
+  await expect(list).not.toHaveAttribute("version", version);
+  await expect(list).toHaveAttribute("announce-position");
+  await expect(announced).not.toHaveCount(0);
+
+  await page.goto("/frame");
+  await expect(list).toBeAttached();
+  await expect(list).not.toHaveAttribute("announce-position");
 });
