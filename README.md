@@ -1,6 +1,12 @@
 # turbo-virtual
 
-A custom element, `<turbo-virtual-list>`, for long server-rendered lists in applications that use Hotwire Turbo. It keeps only the rows near the viewport in the DOM and fetches the others in pages of HTML when the reader comes near them. When Turbo refreshes the page or frame by morphing, the reader keeps their place, their focus and the rows they are looking at.
+**A list of 10,000 rows doesn't need 10,000 rows in the DOM.** `<turbo-virtual-list>` keeps only the rows near the viewport mounted, and fetches the others as pages of server-rendered HTML as the reader scrolls. When Turbo morphs the page or a frame, the reader keeps their place and their focus.
+
+This is list virtualization, also called windowing, brought to server-rendered applications. In a single-page application, data is the source of truth, and the list redraws itself when the data changes. With Hotwire, HTML and the DOM are the source of truth. This project bridges the two: you keep rendering rows on the server with the same partial, and [TanStack Virtual](https://tanstack.com/virtual), the best-in-class library for the job, works out which rows belong in the DOM.
+
+HTML still goes over the wire, and HTML attributes still say what the list should do: the ids of all rows in order (`keys`), a `version`, and the URL that serves pages of rows (`src`). Between Turbo's visits and morphs, the element takes over fetching rows and updating the list.
+
+Despite the name, the package does not depend on Turbo. Its only runtime dependency is `@tanstack/virtual-core`, and the list works on a page without Turbo too. But it is built to make virtualization play well with Turbo, and with morphing above all.
 
 Work in progress. Tested with Turbo 8.0.23 in Chromium, Firefox and WebKit.
 
@@ -155,7 +161,7 @@ If the contract does not hold, each refresh can bring another stale list, and th
 
 #### `recover="auto"`
 
-With this attribute the element fires the same event and then refreshes by itself, unless a listener cancels the event. It reloads the closest `turbo-frame` that has a `src`, or else has Turbo visit the current URL again with the action `replace`.
+With this attribute the element fires the same event and then refreshes by itself, unless a listener cancels the event. It reloads the closest `turbo-frame` that has a `src`, or else has Turbo visit the current URL again with the action `replace`. It needs Turbo: on a page without it, the element only fires the event.
 
 A page refresh waits while Turbo has a visit or a form submission under way, and a frame's while that frame is loading or a form is being submitted. Turbo does not say directly what it is doing, so the element infers it from Turbo's events, and gets it wrong in these cases:
 
@@ -253,7 +259,7 @@ Instead of refreshing through Turbo, you can also fetch the new order yourself a
 
 ## Known limits
 
-- Turbo 8 with `Turbo.morphElements` is required. Without that function, an update of a row in the DOM replaces the row's contents and ignores changes to the attributes of the row element itself.
+- Without Turbo 8 and its `Turbo.morphElements`, the list still windows, fetches and reveals rows, and follows new `keys` and `version` that a script sets. But an update of a row in the DOM then replaces the row's contents: its child elements are built anew, so listeners on them are lost, and changes to the attributes of the row element itself are ignored until the row is next put in the DOM. And `recover="auto"` cannot refresh the list.
 - Turbo Streams that target the list or its rows are not supported yet. At the next render, a row that a stream appended is removed, one that it removed is back, and one that it replaced is morphed back to the HTML the element holds, unless the row is pinned. A change to a row that stays, as by `update` or by `replace` with `method="morph"`, lasts at most until the row leaves the DOM.
 - CSS `gap` on the list is not supported, as the element does not count it in the height of the list. Use padding inside the rows.
 - `anchor="end"` works only when the element is its own scroller. With `scroller` set, it logs an error and behaves as `anchor="start"`.
