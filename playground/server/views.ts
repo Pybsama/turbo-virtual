@@ -47,7 +47,9 @@ export function escape(text: string): string {
 
 function link(href: string, text: string, current: string): string {
   const mark = href === current ? ' aria-current="page"' : "";
-  return `<a href="${escape(href)}"${mark}>${escape(text)}</a>`;
+  // Once loaded, Turbo stays for the life of the document, so that page needs a new one.
+  const leave = href === "/without-turbo" ? ' data-turbo="false"' : "";
+  return `<a href="${escape(href)}"${mark}${leave}>${escape(text)}</a>`;
 }
 
 // Filled by the script. Permanent, so that a render does not empty it again.
@@ -80,6 +82,9 @@ export function layout(options: {
   body: string;
 }): string {
   const entry = options.turbo === false ? "/client/without-turbo.ts" : "/client/main.ts";
+  // For a visit that Turbo makes all the same, not by one of our links.
+  const reload =
+    options.turbo === false ? '<meta name="turbo-visit-control" content="reload">\n' : "";
   const navigation = [{ path: "/", title: "Index" }, ...SCENARIOS]
     .map(({ path, title }) => link(path, title, options.path))
     .join("\n");
@@ -90,7 +95,7 @@ export function layout(options: {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="turbo-refresh-method" content="morph">
 <meta name="turbo-refresh-scroll" content="preserve">
-<title>${escape(options.title)}</title>
+${reload}<title>${escape(options.title)}</title>
 <script type="module" src="/@vite/client"></script>
 <script type="module" src="${entry}"></script>
 </head>
@@ -182,7 +187,7 @@ export function listHtml(name: ListName, options: ListSettings & { anchor?: "end
     options.announce && "announce-position",
   ];
   return `<turbo-virtual-list ${attributes.filter(Boolean).join(" ")}>
-<p class="summary">${list.size.toLocaleString("en-US")} messages</p>
+<p class="summary"><span id="count">${list.size.toLocaleString("en-US")}</span> messages</p>
 <ul id="rows" role="list" data-turbo-virtual-list>
 ${rowsHtml(list, inline)}
 </ul>
@@ -190,14 +195,7 @@ ${rowsHtml(list, inline)}
 </turbo-virtual-list>`;
 }
 
-export function basicPage(): string {
-  return layout({
-    title: "Basic - turbo-virtual playground",
-    path: "/basic",
-    status: true,
-    body: `<h1>Basic</h1>
-<p>The mailbox has 10,000 messages, and only those near the view are in the DOM. Scroll, and the others arrive as pages of HTML. Or go straight to one by its id, from msg_1 to msg_10000.</p>
-<form id="go-to">
+const GO_TO = `<form id="go-to">
 <label>Go to message <input name="key" placeholder="msg_5000" autocomplete="off" required></label>
 <label>Align <select name="align">
 <option>start</option>
@@ -206,7 +204,16 @@ export function basicPage(): string {
 </select></label>
 <button>Go</button>
 </form>
-<p id="go-to-status" role="status"></p>
+<p id="go-to-status" role="status"></p>`;
+
+export function basicPage(): string {
+  return layout({
+    title: "Basic - turbo-virtual playground",
+    path: "/basic",
+    status: true,
+    body: `<h1>Basic</h1>
+<p>The mailbox has 10,000 messages, and only those near the view are in the DOM. Scroll, and the others arrive as pages of HTML. Or go straight to one by its id, from msg_1 to msg_10000.</p>
+${GO_TO}
 ${listHtml("mailbox")}`,
   });
 }
@@ -323,5 +330,29 @@ ${fetchButton("/mailbox/shuffle", "Change the list behind this page")}
 <div id="stale-bar" hidden>This list has changed. <button type="button">Refresh</button></div>
 </div>
 ${listHtml("mailbox", settings)}`,
+  });
+}
+
+export function withoutTurboPage(): string {
+  return layout({
+    title: "Without Turbo - turbo-virtual playground",
+    path: "/without-turbo",
+    turbo: false,
+    status: true,
+    body: `<h1>Without Turbo</h1>
+<p>Turbo on this page: <span id="has-turbo"></span> <a id="reload" href="/without-turbo" data-turbo="false" hidden>Reload without it</a></p>
+<p>The list scrolls and fetches rows as on the other pages. To follow a change on the server, a script fetches the new order and sets the <code>keys</code> and the <code>version</code> of the list. Scroll to somewhere in the middle first: the message at the top of the view then stays there. At the very start, the list stays at its start.</p>
+<p>Two things are lost without Turbo:</p>
+<ul>
+<li>A changed message in the DOM has its contents replaced and not morphed, so its child elements are built anew, and changes to the attributes of the row itself wait until the row is next put in the DOM.</li>
+<li><code>recover="auto"</code> cannot refresh the list.</li>
+</ul>
+${GO_TO}
+<div class="changes">
+${fetchButton("/mailbox/shuffle", "Shuffle on the server")}
+<button type="button" id="load-order">Load the new order</button>
+</div>
+<p id="change-status" role="status"></p>
+${listHtml("mailbox")}`,
   });
 }

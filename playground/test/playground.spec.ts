@@ -70,7 +70,7 @@ test("the index lists the six scenarios, and the element is defined", async ({ p
 });
 
 // Later tasks add their page here.
-for (const path of ["/basic", "/live", "/frame", "/stale"]) {
+for (const path of ["/basic", "/live", "/frame", "/stale", "/without-turbo"]) {
   test(`${path} windows its list`, async ({ page }) => {
     const found = complaints(page);
     await page.goto(path);
@@ -970,18 +970,23 @@ test("a reload that a later one replaces is not called a failure", async ({ page
   await expect(page.locator("#change-status")).toBeEmpty();
 });
 
-test("a change whose answer is lost shows on /stale", async ({ page, request }) => {
-  await page.goto("/stale");
-  const list = page.locator("#list");
-  const version = (await list.getAttribute("version"))!;
-  await loseAnswer(page, "/mailbox/shuffle");
-  await page.getByRole("button", { name: "Change the list behind this page" }).click();
-  await expect(page.locator("#change-status")).toHaveText(RECONCILED);
-  const now = await order(request);
-  expect(now.version).not.toBe(version);
-  await expect(list).toHaveAttribute("keys", now.keys.join(" "));
-  await expect(list).toHaveAttribute("version", now.version);
-});
+for (const [path, name] of [
+  ["/stale", "Change the list behind this page"],
+  ["/without-turbo", "Shuffle on the server"],
+] as const) {
+  test(`a change whose answer is lost shows on ${path}`, async ({ page, request }) => {
+    await page.goto(path);
+    const list = page.locator("#list");
+    const version = (await list.getAttribute("version"))!;
+    await loseAnswer(page, "/mailbox/shuffle");
+    await page.getByRole("button", { name }).click();
+    await expect(page.locator("#change-status")).toHaveText(RECONCILED);
+    const now = await order(request);
+    expect(now.version).not.toBe(version);
+    await expect(list).toHaveAttribute("keys", now.keys.join(" "));
+    await expect(list).toHaveAttribute("version", now.version);
+  });
+}
 
 test("an answer that comes after the reader has left is not for the next page", async ({
   page,
@@ -1120,4 +1125,121 @@ test("with recover=auto the list refreshes by itself", async ({ page, request })
   await expect(page.locator("#rows > :not([id])")).toHaveCount(0);
   expect(await events()).toBe(1);
   expect(found).toEqual([]);
+});
+
+test("the list works on a page that never loaded Turbo", async ({ page, request }) => {
+  const found = complaints(page);
+  const scripts: string[] = [];
+  await page.goto("/basic");
+  page.on("request", (sent) => scripts.push(sent.url()));
+  await page.getByRole("navigation").getByRole("link", { name: "Without Turbo" }).click();
+  await expect(page).toHaveURL("/without-turbo");
+  await expect(page.getByText("Turbo on this page: no")).toBeVisible();
+  expect(await page.evaluate(() => window.Turbo)).toBeUndefined();
+  expect(scripts.filter((url) => url.includes("hotwired"))).toEqual([]);
+
+  const list = page.locator("#list");
+  await goTo(page, "msg_4000", 30);
+  const keys = (await list.getAttribute("keys"))!.split(" ");
+  const answered = page.waitForResponse("**/mailbox/shuffle");
+  await page.getByRole("button", { name: "Shuffle on the server" }).click();
+  expect((await answered).status()).toBe(204);
+  const now = await order(request);
+  expect(now.keys).not.toEqual(keys);
+  // The page does not know yet.
+  expect((await list.getAttribute("keys"))!.split(" ")).toEqual(keys);
+
+  await page.getByRole("button", { name: "Load the new order" }).click();
+
+  await expect(list).toHaveAttribute("version", now.version);
+  expect((await list.getAttribute("keys"))!.split(" ")).toEqual(now.keys);
+  await expect(page.locator("#rows > :not([id])")).toHaveCount(0);
+  const rows = await page
+    .locator("#rows > *")
+    .evaluateAll((rows) => rows.map((row) => [row.id, Number(row.getAttribute("data-index"))]));
+  expect(rows.length).toBeGreaterThan(1);
+  expect(rows).toEqual(rows.map(([id]) => [id, now.keys.indexOf(id as string)]));
+  expect(await isStale(page)).toBe(false);
+  await expectPlace(page, "msg_4000", 30);
+  await expect(status(page, "version")).toHaveText(now.version);
+  expect(found).toEqual([]);
+});
+
+test("every link to the page without Turbo leaves Turbo", async ({ page }) => {
+  await page.goto("/");
+  const links = page.locator('a[href="/without-turbo"]');
+  await expect(links).toHaveCount(2);
+  for (const link of await links.all()) await expect(link).toHaveAttribute("data-turbo", "false");
+
+  // Turbo itself loads the page anew when something visits it all the same.
+  await page.evaluate(() => window.Turbo.visit("/without-turbo"));
+  await expect(page.getByText("Turbo on this page: no")).toBeVisible();
+  expect(await page.evaluate(() => window.Turbo)).toBeUndefined();
+});
+
+test("an order that could not be loaded leaves the list as it is", async ({ page }) => {
+  await page.goto("/without-turbo");
+  const version = (await page.locator("#list").getAttribute("version"))!;
+  await page.route("**/order?*", (route) => route.fulfill({ status: 500 }));
+  await page.getByRole("button", { name: "Load the new order" }).click();
+  await expect(page.locator("#change-status")).toHaveText("The new order could not be loaded.");
+  await expect(page.locator("#list")).toHaveAttribute("version", version);
+});
+
+test("the older of two answers does not undo the newer", async ({ page, request }) => {
+  await page.goto("/without-turbo");
+  const load = page.getByRole("button", { name: "Load the new order" });
+  let release = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  let answer = () => {};
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  // Has its answer from the server at once, and brings it to the page last.
+  await page.route(
+    "**/order?*",
+    async (route) => {
+      const response = await route.fetch();
+      answer();
+      await released;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  const asked = page.waitForRequest("**/order?*");
+  await load.click();
+  const first = await asked;
+  await answered;
+
+  expect(await change(request, "shuffle")).toBe(204);
+  const { version } = await order(request);
+  await load.click();
+  await expect(page.locator("#list")).toHaveAttribute("version", version);
+
+  release();
+  await (await first.response())!.finished();
+  // Long enough for the page to have acted on it.
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  await expect(page.locator("#list")).toHaveAttribute("version", version);
+});
+
+test("the count on the page follows the order that is loaded", async ({ page, request }) => {
+  await page.goto("/without-turbo");
+  const summary = page.locator("#list .summary");
+  const load = page.getByRole("button", { name: "Load the new order" });
+  await expect(summary).toHaveText("10,000 messages");
+
+  // From another tab, which this page hears nothing of.
+  const removeFirst = async () => {
+    const { keys, version } = await order(request);
+    return change(request, "remove", { id: keys[0]!, version });
+  };
+  const changes = [() => change(request, "add"), removeFirst, removeFirst];
+  for (const [index, make] of changes.entries()) {
+    expect(await make()).toBe(204);
+    await load.click();
+    const { keys, version } = await order(request);
+    expect(keys).toHaveLength([10_001, 10_000, 9_999][index]!);
+    await expect(page.locator("#list")).toHaveAttribute("version", version);
+    await expect(summary).toHaveText(`${keys.length.toLocaleString("en-US")} messages`);
+    await expect(status(page, "total")).toHaveText(String(keys.length));
+  }
 });
