@@ -558,6 +558,35 @@ test("focus returns to the same control when its row is rebuilt", async ({ page 
   expect(await button.evaluate((element) => "original" in element)).toBe(false);
 });
 
+for (const how of ["kept", "rebuilt"] as const) {
+  test(`focus stays in its row when its control is disabled and ${how}`, async ({ page }) => {
+    const markup: Markup = {};
+    await serveMarkup(page, markup);
+    const { list, refresh, row } = await openList(page);
+    // Focus pins no row here, so the row is updated under the reader.
+    await list.evaluate((host) => {
+      host.setAttribute("pin", "[data-keep]");
+      host.addEventListener("turbo:before-morph-attribute", (event) => {
+        if ((event as CustomEvent<{ attributeName: string }>).detail.attributeName === "pin") {
+          event.preventDefault();
+        }
+      });
+    });
+    if (how === "rebuilt") {
+      await page.evaluate(() => {
+        // Without it, the row's content is replaced.
+        Object.assign(window, { Turbo: { ...window.Turbo, morphElements: undefined } });
+      });
+    }
+    const button = row("row-5").locator("button");
+    await button.focus();
+    markup.disabledButton = "row-5";
+    await refresh();
+    await expect(button).toBeDisabled();
+    await expect(row("row-5")).toBeFocused();
+  });
+}
+
 test("a list at its start stays there when rows are added", async ({ page }) => {
   const fixture = await openList(page, { kind: "feed" });
   await fixture.admin("prepend");

@@ -171,6 +171,8 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
 export interface Markup {
   /** Whether the list element has an id, or the id that it has instead of `rows`. Default true. */
   listId?: boolean | string;
+  /** Id of a row whose button the server has disabled. */
+  disabledButton?: string;
   /** A parameter to add to the `src` of the list, which makes it another list. */
   srcParameter?: string;
   /** Whether rows can take focus, and not only the input and the button in each. Default true. */
@@ -188,6 +190,10 @@ export async function serveMarkup(page: Page, markup: Markup): Promise<void> {
       let body = await response.text();
       if (markup.listId === false) body = body.replace(' id="rows"', "");
       if (typeof markup.listId === "string") body = body.replace('"rows"', `"${markup.listId}"`);
+      if (markup.disabledButton) {
+        const upToButton = new RegExp(`<li id="${markup.disabledButton}"[^]*?<button `);
+        body = body.replace(upToButton, "$&disabled ");
+      }
       if (markup.srcParameter) {
         body = body.replace('src="/rows?', `src="/rows?${markup.srcParameter}=1&amp;`);
       }
