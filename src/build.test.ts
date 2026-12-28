@@ -1,4 +1,4 @@
-// Tests what is in `dist/`: run `npm run build` first, as `npm run check` does.
+// Tests what is in `dist/`: run `pnpm run build` first, as `pnpm run check` does.
 import { execFileSync } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";

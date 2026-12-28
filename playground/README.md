@@ -4,14 +4,14 @@ Pages to try `<turbo-virtual-list>` on, with a small server that keeps a mailbox
 
 ## Start it
 
-From the root of the repository, with Node 24.2 or later:
+From the root of the repository, with Node 24.2 or later and [pnpm](https://pnpm.io/installation):
 
 ```sh
-npm ci
-npm run playground
+pnpm install
+pnpm run playground
 ```
 
-Then open <http://127.0.0.1:4610>. The port is fixed, and only one development server of the playground can run at a time; `npm run test:playground` starts its own, so stop yours first.
+Then open <http://127.0.0.1:4610>. The port is fixed, and only one development server of the playground can run at a time; `pnpm run test:playground` starts its own, so stop yours first.
 
 The data is shared by every tab, and is gone when the server stops. "Reset", on every page with a list, brings back the messages and the settings of the start.
 

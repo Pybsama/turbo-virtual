@@ -12,7 +12,7 @@ export default defineConfig({
   // guards the playground.
   projects: [{ name: "chromium", use: devices["Desktop Chrome"] }],
   webServer: {
-    command: "npm --prefix playground run dev",
+    command: "pnpm --dir playground run dev",
     url: `${origin}/`,
     reuseExistingServer: false,
   },
