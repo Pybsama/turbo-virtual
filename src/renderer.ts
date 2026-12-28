@@ -209,7 +209,7 @@ export class Renderer {
   }
 
   #build(html: string): HTMLElement {
-    const row = parseRow(html)!;
+    const row = buildRow(html);
     this.#html.set(row, html);
     this.#rowTag = row.localName;
     return row;
@@ -230,7 +230,7 @@ export class Renderer {
     const current = this.#html.get(row) ?? row.outerHTML;
     this.#html.set(row, html);
     if (current === html) return;
-    const next = parseRow(html)!;
+    const next = buildRow(html);
     const Turbo = pageTurbo();
     if (Turbo?.morphElements) Turbo.morphElements(row, next);
     else row.replaceChildren(...next.childNodes);
@@ -248,6 +248,13 @@ export function parseRow(html: string): HTMLElement | null {
   const template = document.createElement("template");
   template.innerHTML = html;
   return template.content.firstElementChild as HTMLElement | null;
+}
+
+/** Builds a row from HTML that is known to hold one. */
+function buildRow(html: string): HTMLElement {
+  const row = parseRow(html);
+  if (!row) throw new TypeError("Row HTML has no element");
+  return row;
 }
 
 function setMarginTop(row: HTMLElement, margin: number): void {

@@ -364,7 +364,8 @@ export class TurboVirtualListElement extends HTMLElement {
     // A reader who has not come to the list yet, or has just begun it, is not moved.
     this.#returnsToStart ||= !this.#position.isAtEdge;
     this.#renderer.clear();
-    this.#list.replaceChildren(...this.#refresh.rows.map((html) => parseRow(html)!));
+    // Without what holds no element, which `Refresh.apply` leaves out as well.
+    this.#list.replaceChildren(...this.#refresh.rows.flatMap((html) => parseRow(html) ?? []));
     this.#src = null;
   }
 

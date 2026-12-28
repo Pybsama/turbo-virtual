@@ -169,6 +169,31 @@ test("a src changed by a script leaves no row of the old list", async ({ page })
   await expectRealRows(page);
 });
 
+test("a morph to another src leaves out what cannot be a row", async ({ page }) => {
+  const { list } = await openList(page);
+  const before = await place(page);
+  await list.evaluate((host) => {
+    const next = host.cloneNode(true) as Element;
+    next.setAttribute("src", `${host.getAttribute("src")}&other=1`);
+    const rows = next.querySelector("[data-turbo-virtual-list]")!;
+    // No parser puts a body there, and none makes an element of its HTML.
+    const body = document.createElement("body");
+    body.id = "row-0";
+    rows.replaceChildren(body, rows.querySelector("#row-1")!);
+    window.Turbo.morphElements(host, next);
+  });
+  await expect(list).toHaveAttribute("src", /other=1/);
+  await expectRealRows(page);
+  // Nothing stands in for it, which would move the rows.
+  expect(await place(page)).toEqual(before);
+  const text = await page
+    .locator("#rows")
+    .evaluate((rows) =>
+      [...rows.childNodes].flatMap((node) => (node instanceof Text ? [node.data.trim()] : [])),
+    );
+  expect(text.filter(Boolean)).toEqual([]);
+});
+
 test("disconnecting stops everything", async ({ page }) => {
   // A scroller that stays, and can still be scrolled.
   const { admin, list } = await openList(page, { scroller: "outer", footer: 2000 });
