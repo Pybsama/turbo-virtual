@@ -99,6 +99,11 @@ export class ReaderPosition {
     return this.#scroller.offsetOf(this.#options.list);
   }
 
+  /** How far the top edge of the visible area is below the top of the list. */
+  get edge(): number {
+    return this.#scroller.offset - this.scrollMargin;
+  }
+
   /** The options with which virtual-core reads and writes the scroll offset. */
   get scrolling(): Pick<ListOptions, "scrollToFn" | "observeElementOffset"> {
     const { scrollToFn, observeElementOffset } = this.#scroller.options;

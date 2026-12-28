@@ -1,4 +1,5 @@
 import type { VirtualItem } from "@tanstack/virtual-core";
+import { TOLERANCE } from "./place.ts";
 import type { ListVirtualizer } from "./scroller.ts";
 
 /** Measures rows for virtual-core, and says which changes in height move the reader. */
@@ -9,6 +10,29 @@ export class RowHeights {
   #last: Element | null = null;
   /** Whether that row had not been measured before. */
   #isFirst = false;
+  /** Where the rows were rendered, by index, in px from the top of the list. */
+  readonly #rendered = new Map<number, { start: number; end: number }>();
+  /** Where the top edge was at the first change since then; null until there is one. */
+  #edge: number | null = null;
+  readonly #readEdge: () => number;
+
+  /** @param readEdge - Answers how far the top edge is below the top of the list. */
+  constructor(readEdge: () => number) {
+    this.#readEdge = readEdge;
+  }
+
+  /**
+   * Call after rows are rendered and before they are measured.
+   *
+   * @param margin - What the positions of `items` count from the top of the list.
+   */
+  rendered(items: readonly VirtualItem<string>[], margin: number): void {
+    this.#edge = null;
+    this.#rendered.clear();
+    for (const { index, start, end } of items) {
+      this.#rendered.set(index, { start: start - margin, end: end - margin });
+    }
+  }
 
   /**
    * A row's height with its fraction. virtual-core rounds, which is lost in absolute
@@ -43,10 +67,18 @@ export class RowHeights {
    * This is virtual-core's own rule, except that it leaves out rows above a reader
    * who scrolls up, or whom a correction has just moved up. In normal flow those
    * push the reader away like any other.
+   *
+   * All rows that change together are judged by where they and the edge were before the
+   * first of them changed. The corrections in between are rounded by the scroller, and
+   * change nothing about which row the reader has at the top.
    */
-  movesReader({ start, end }: VirtualItem<string>, virtualizer: ListVirtualizer): boolean {
-    const offset = virtualizer.scrollOffset ?? 0;
+  movesReader(index: number): boolean {
+    this.#edge ??= this.#readEdge();
+    const row = this.#rendered.get(index);
+    if (!row) return false;
+    // As `readPlace` has it.
+    if (row.end <= this.#edge + TOLERANCE) return true;
     // Until a row is measured, its estimated height is what the reader scrolled past.
-    return this.#isFirst ? start < offset : end <= offset;
+    return this.#isFirst && row.start < this.#edge - TOLERANCE;
   }
 }

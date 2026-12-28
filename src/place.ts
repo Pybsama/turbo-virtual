@@ -8,7 +8,7 @@ export interface Place {
 }
 
 /** Scrollers round to whole pixels, which leaves up to half of one. */
-const TOLERANCE = 0.5;
+export const TOLERANCE = 0.5;
 
 /**
  * Reads the top visible row from the DOM, placeholders included.

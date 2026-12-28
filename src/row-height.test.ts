@@ -1,0 +1,67 @@
+import type { VirtualItem } from "@tanstack/virtual-core";
+import { describe, expect, test } from "vitest";
+import { RowHeights } from "./row-height.ts";
+import type { ListVirtualizer } from "./scroller.ts";
+
+const HEIGHT = 100;
+/** Where the list starts in its scroller. */
+const MARGIN = 21.25;
+
+/** Rows that start at `starts` from the top of the list, in the form of virtual-core. */
+const itemsAt = (...starts: number[]) =>
+  starts.map((start, index) => ({
+    index,
+    start: MARGIN + start,
+    end: MARGIN + start + HEIGHT,
+  })) as VirtualItem<string>[];
+
+const createRow = () =>
+  ({
+    parentElement: null,
+    offsetHeight: HEIGHT,
+    getBoundingClientRect: () => ({ height: HEIGHT }),
+  }) as unknown as HTMLElement;
+
+const virtualizer = {} as ListVirtualizer;
+
+describe("RowHeights.movesReader", () => {
+  // The start of the row, whether it moves the reader when first measured, and later.
+  test.each([
+    ["ends well above the edge", 800, true, true],
+    ["ends a fraction above the edge", 899.75, true, true],
+    ["ends at the edge", 900, true, true],
+    ["ends half a pixel below the edge", 900.5, true, true],
+    ["ends further below the edge", 900.75, true, false],
+    ["starts more than half a pixel above the edge", 999.25, true, false],
+    ["starts half a pixel above the edge", 999.5, false, false],
+    ["starts at the edge", 1000, false, false],
+    ["starts a fraction below the edge", 1000.25, false, false],
+  ])("a row that %s", (_, start, first, later) => {
+    const heights = new RowHeights(() => 1000);
+    heights.rendered(itemsAt(start), MARGIN);
+    const row = createRow();
+    heights.measure(row, virtualizer);
+    expect(heights.movesReader(0)).toBe(first);
+    heights.measure(row, virtualizer);
+    expect(heights.movesReader(0)).toBe(later);
+  });
+
+  test("corrections do not count until the rows are rendered again", () => {
+    let edge = 1000;
+    const heights = new RowHeights(() => edge);
+    heights.rendered(itemsAt(899.75, 999.75), MARGIN);
+    heights.measure(createRow(), virtualizer);
+    expect(heights.movesReader(0)).toBe(true);
+    // For a row 50.375 px lower, by a scroller that rounds; and for one much higher.
+    for (edge of [950, 1300]) expect(heights.movesReader(1)).toBe(false);
+
+    heights.rendered(itemsAt(899.75, 999.75), MARGIN);
+    expect(heights.movesReader(1)).toBe(true);
+  });
+
+  test("a row that is not rendered does not move the reader", () => {
+    const heights = new RowHeights(() => 1000);
+    heights.rendered(itemsAt(0), MARGIN);
+    expect(heights.movesReader(1)).toBe(false);
+  });
+});
