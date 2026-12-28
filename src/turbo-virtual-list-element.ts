@@ -1,10 +1,10 @@
 import { defaultRangeExtractor, Virtualizer, type Range } from "@tanstack/virtual-core";
 import { reportLoadError } from "./events.ts";
-import { PinnedRows } from "./focus.ts";
 import { HttpPageSource } from "./http-page-source.ts";
 import { KeyList } from "./key-list.ts";
 import { observeLayout } from "./observe-layout.ts";
 import type { Page, PageRequest, PageSource } from "./page-loader.ts";
+import { PinnedRows } from "./pinned-rows.ts";
 import type { Place } from "./place.ts";
 import { ReaderPosition } from "./reader-position.ts";
 import { Refresh } from "./refresh.ts";

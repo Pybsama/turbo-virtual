@@ -1,5 +1,6 @@
-import { captureFocus, type FocusRecord, type PinnedRows, restoreFocus } from "./focus.ts";
+import { captureFocus, type FocusRecord, restoreFocus } from "./focus.ts";
 import type { KeyList } from "./key-list.ts";
+import type { PinnedRows } from "./pinned-rows.ts";
 import type { Place } from "./place.ts";
 import type { ReaderPosition } from "./reader-position.ts";
 import { parseRow } from "./renderer.ts";
