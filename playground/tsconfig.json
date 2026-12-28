@@ -1,0 +1,8 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "paths": { "turbo-virtual": ["../src/index.ts"] },
+    "types": ["node", "vite/client"]
+  },
+  "include": ["server", "client", "vite.config.ts"]
+}

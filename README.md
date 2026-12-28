@@ -10,6 +10,17 @@ Despite the name, the package does not depend on Turbo. Its only runtime depende
 
 Work in progress. Tested with Turbo 8.0.23 in Chromium, Firefox and WebKit.
 
+## Playground
+
+To try the element, clone this repository and start the playground, a mailbox of 10,000 messages. It takes Node 24.2 or later.
+
+```sh
+npm ci
+npm run playground
+```
+
+Then open <http://127.0.0.1:4610>. Each page shows one thing the element does: changes to the list while you read, a Turbo Frame, a list that is out of date, a page without Turbo, a log that opens at its end. See [what to try on each page](playground/README.md).
+
 ## Install
 
 ```sh
@@ -281,21 +292,15 @@ Instead of refreshing through Turbo, you can also fetch the new order yourself a
 
 `<turbo-virtual-list>` can tell assistive technology where each row stands in the whole list. With the `announce-position` attribute, rows get `aria-setsize` and `aria-posinset`, and placeholders `aria-hidden="true"`. No screen reader has been tried with it, so it is off by default.
 
-To check, start the fixture server:
+To check, start the [playground](#playground), and open both pages in Safari with VoiceOver on (Command-F5):
 
-```sh
-npm run build && node test/fixtures/server.ts
-```
-
-Then open both pages in Safari with VoiceOver on (Command-F5):
-
-- Without the attributes: <http://localhost:4600/?kind=cards>
-- With them: <http://localhost:4600/?kind=cards&announce=1>
+- Without the attributes: <http://127.0.0.1:4610/live>
+- With them: <http://127.0.0.1:4610/live?announce=1>
 
 Move through the rows with VoiceOver (Control-Option-Right Arrow, or Tab), far enough that new rows are loaded, and compare the two pages:
 
-- Is each row announced as "N of 2,000", with N its place in the whole list and not among the rows in the DOM?
-- Are placeholders skipped? They show while rows load. To hold that state, run `curl 'http://localhost:4600/admin?op=hold'`, then scroll a long way; `op=release` in place of `op=hold` lets the rows arrive.
+- Is each row announced as "N of 10,000", with N its place in the whole list and not among the rows in the DOM?
+- Are placeholders skipped? They show while rows load. To hold that state, set "Rows answer" to "when released", press "Apply", and scroll a long way; "Release held rows" lets the rows arrive.
 
 The default stays off until the result is recorded here.
 
@@ -310,6 +315,8 @@ npm run check
 ```
 
 `npm run check` lints, checks formatting and types, builds, and runs the unit and browser tests. For one browser test file, run `npm run test:browser -- refresh.spec --project=chromium`.
+
+To try a change in a browser, use the [playground](playground/README.md): it runs the element from `src`, without a build. `npm run test:playground` checks its pages, in Chromium; run `npm ci --prefix playground` once before, and stop a playground that is running.
 
 ## Releasing
 
