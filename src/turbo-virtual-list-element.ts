@@ -77,6 +77,9 @@ export class TurboVirtualListElement extends HTMLElement {
   #returnsToStart = false;
   #hasWarnedOfInline = false;
   #hasWarnedOfReplacedList = false;
+  #hasWarnedOfMargins = false;
+  /** Whether rows have been looked at for margins since the element started. */
+  #hasCheckedMargins = false;
   /** Whether Turbo has begun to morph the element since the last update. */
   #isMorphed = false;
 
@@ -252,6 +255,7 @@ export class TurboVirtualListElement extends HTMLElement {
     const isSeenBefore = renderer.clear();
 
     this.#src = this.getAttribute("src");
+    this.#hasCheckedMargins = false;
     this.#list = list;
     this.#scroller = scroller;
     this.#renderer = renderer;
@@ -375,6 +379,32 @@ export class TurboVirtualListElement extends HTMLElement {
     console.warn(
       "turbo-virtual-list: no rows are loaded while the element is display: inline; " +
         "give it display: block and a height",
+      this,
+    );
+  }
+
+  /**
+   * A row's margin is in neither its measured height nor the padding that stands in for
+   * the rows left out, so each row with one moves the others from where they are taken to
+   * be. Looks once, at the first rows with content.
+   */
+  #warnOfMargins(rows: ReadonlyMap<string, HTMLElement>): void {
+    if (this.#hasCheckedMargins || this.#hasWarnedOfMargins) return;
+    const real = [...rows.values()].filter((row) => !this.#renderer.isPlaceholder(row));
+    if (real.length === 0) return;
+    this.#hasCheckedMargins = true;
+    const px = (length: string) => Number.parseFloat(length) || 0;
+    const hasMargin = real.some((row) => {
+      const { marginTop, marginBottom } = getComputedStyle(row);
+      // An inline margin at the top is ours, for the rows left out above a pinned one.
+      return px(marginBottom) !== 0 || (row.style.marginTop === "" && px(marginTop) !== 0);
+    });
+    if (!hasMargin) return;
+    this.#hasWarnedOfMargins = true;
+    console.warn(
+      "turbo-virtual-list: rows have a margin-top or margin-bottom, which is not counted " +
+        "in the height of the list, so rows are not where the list expects them; " +
+        "use padding inside the rows",
       this,
     );
   }
@@ -602,6 +632,7 @@ export class TurboVirtualListElement extends HTMLElement {
       (key) => this.#pins.keys.has(key),
     );
     this.#pages.evicted(removed);
+    this.#warnOfMargins(rows);
     this.#heights.rendered(items, virtualizer.options.scrollMargin);
 
     virtualizer.measureElement(null);

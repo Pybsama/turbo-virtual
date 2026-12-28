@@ -407,6 +407,25 @@ test("an inline element that is its own scroller warns once", async ({ page }) =
   expect(warnings[0]).toContain("display: inline");
 });
 
+test("rows with a vertical margin warn once", async ({ page }) => {
+  const { list } = await openList(page);
+  const warnings: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "warning") warnings.push(message.text());
+  });
+  // As where borders of neighboring rows are made to overlap.
+  await page.addStyleTag({ content: "#rows > li { margin-top: -1px }" });
+  await connectFresh(page, {});
+  await list.evaluate((host) => {
+    host.parentElement!.append(host);
+    console.warn("reconnected");
+  });
+  await expect.poll(() => warnings.at(-1)).toBe("reconnected");
+  expect(warnings).toHaveLength(2);
+  expect(warnings[0]).toContain("turbo-virtual-list: ");
+  expect(warnings[0]).toContain("margin");
+});
+
 test("keys may be separated by any run of whitespace", async ({ page }) => {
   const { list, row } = await openList(page);
   await expect(row("row-2")).toHaveAttribute("data-index", "1");
