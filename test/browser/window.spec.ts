@@ -444,6 +444,26 @@ test("a margin on every row but the first warns once more rows have content", as
   expect(warnings[0]).toContain("margin");
 });
 
+test("a margin on every row but the first warns once a row is prepended", async ({ page }) => {
+  const { admin, refresh, row } = await openList(page, { n: 1 });
+  const warnings: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "warning") warnings.push(message.text());
+  });
+  await page.addStyleTag({ content: "#rows > li + li { margin-top: -1px }" });
+  await connectFresh(page, {});
+  await expect(row("row-1").locator(".t")).toBeAttached();
+  // The row that has been looked at is no longer the first.
+  await admin("prepend");
+  await refresh();
+  await expect(row("row-2").locator(".t")).toBeAttached();
+  await expect(row("row-1")).toHaveAttribute("data-index", "1");
+  await page.evaluate(() => console.warn("prepended"));
+  await expect.poll(() => warnings.at(-1)).toBe("prepended");
+  expect(warnings).toHaveLength(2);
+  expect(warnings[0]).toContain("margin");
+});
+
 test("keys may be separated by any run of whitespace", async ({ page }) => {
   const { list, row } = await openList(page);
   await expect(row("row-2")).toHaveAttribute("data-index", "1");

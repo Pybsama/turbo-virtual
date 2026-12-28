@@ -389,7 +389,8 @@ export class TurboVirtualListElement extends HTMLElement {
    * A row's margin is in neither its measured height nor the padding that stands in for
    * the rows left out, so each row with one moves the others from where they are taken to
    * be. Looks at each row with content once, until a render has had two of them: a rule
-   * such as `li + li` gives the first row no margin.
+   * such as `li + li` gives the first row no margin. In that render it looks at all of
+   * them, as a row that was the first before may have a margin now.
    */
   #warnOfMargins(rows: ReadonlyMap<string, HTMLElement>): void {
     if (this.#hasCheckedMargins || this.#hasWarnedOfMargins) return;
@@ -397,7 +398,7 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#hasCheckedMargins = real.length >= 2;
     const px = (length: string) => Number.parseFloat(length) || 0;
     const hasMargin = real.some((row) => {
-      if (this.#checkedForMargins.has(row)) return false;
+      if (!this.#hasCheckedMargins && this.#checkedForMargins.has(row)) return false;
       this.#checkedForMargins.add(row);
       const { marginTop, marginBottom } = getComputedStyle(row);
       // An inline margin at the top is ours, for the rows left out above a pinned one.
