@@ -100,10 +100,11 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#render();
   }
 
-  /** The reader's place as last recorded. */
+  /** The reader's place as last recorded. A copy: the element goes on using its own. */
   get place(): Place | null {
     // An element that never started has none.
-    return this.#position?.last ?? null;
+    const last = this.#position?.last;
+    return last ? { ...last } : null;
   }
 
   /** The keys of all rows in list order, mounted or not. A copy, for tests and debugging. */
