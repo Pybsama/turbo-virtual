@@ -67,11 +67,16 @@ function takesFocus(target: HTMLElement): boolean {
   const note = () => {
     focused = true;
   };
-  target.addEventListener("focus", note);
+  // Not the methods as `target` has them: a form has its controls as properties, and one
+  // named `focus` stands in the method's place. Other elements keep their own, as an
+  // SVG element with a `tabindex` is no HTML element.
+  const { addEventListener, removeEventListener } = EventTarget.prototype;
+  const focus = target instanceof HTMLFormElement ? HTMLElement.prototype.focus : target.focus;
+  addEventListener.call(target, "focus", note);
   try {
-    target.focus({ preventScroll: true });
+    focus.call(target, { preventScroll: true });
   } finally {
-    target.removeEventListener("focus", note);
+    removeEventListener.call(target, "focus", note);
   }
   // A document that has no focus itself moves it without an event. A listener cannot
   // have given it back then.

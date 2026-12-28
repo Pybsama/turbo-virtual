@@ -122,6 +122,28 @@ test("reveal with focus leaves focus where the row hands it back", async ({ page
   expect(await page.evaluate(() => window.handedBack)).toBe(1);
 });
 
+test("reveal with focus resolves where controls hide the methods of their form", async ({
+  page,
+}) => {
+  await serveMarkup(page, { focusableRows: false });
+  const { list, row } = await openList(page);
+  await goTo(page, "row-900");
+  // A form has its controls as properties, by their names.
+  await row("row-900").evaluate((element) => {
+    const names = ["focus", "addEventListener", "removeEventListener"];
+    const controls = names.map((name) => `<input name="${name}">`).join("");
+    element.insertAdjacentHTML("afterbegin", `<form tabindex="0">${controls}</form>`);
+  });
+  const revealed = await list.evaluate((host: TurboVirtualListElement) =>
+    Promise.race([
+      host.reveal("row-900", { focus: true }).then((found) => found?.id),
+      new Promise((resolve) => setTimeout(() => resolve("pending"), 1000)),
+    ]),
+  );
+  expect(revealed).toBe("row-900");
+  await expect(row("row-900").locator("form")).toBeFocused();
+});
+
 for (const align of ["center", "end"] as const) {
   test(`reveal aligns the row to the ${align} of the viewport`, async ({ page }) => {
     const { list, row } = await openList(page, { kind: "thread" });

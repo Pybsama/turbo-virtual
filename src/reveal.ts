@@ -37,7 +37,12 @@ export class Reveal {
 
   /** Call once, with null when the row will not be shown. */
   settle(row: HTMLElement | null): void {
-    if (this.#focus && row) focusRow(row);
+    try {
+      if (this.#focus && row) focusRow(row);
+    } catch (error) {
+      // The row is there all the same, and the caller waits for it.
+      reportError(error);
+    }
     this.#resolve(row);
   }
 }
