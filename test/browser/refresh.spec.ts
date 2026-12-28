@@ -4,18 +4,21 @@ import {
   expectPlace,
   type Fixture,
   goTo,
+  handFocusBack,
   type ListOptions,
+  type Markup,
   mountedKeys,
   openList,
   place,
   refreshRows,
+  serveMarkup,
   toEnd,
   wheelAway,
 } from "./helpers.ts";
 
 declare global {
   interface Window {
-    /** Rows that were mounted before the refresh. */
+    /** Elements that were in the DOM before the refresh: rows, or the list. */
     tagged: Element[];
     /** Ids of the elements Turbo has morphed. */
     morphed: string[];
@@ -403,6 +406,114 @@ test("focus waits for a neighbor that is not mounted", async ({ page }) => {
   await expectPlace(page, key, offset);
 });
 
+const neighbors: Record<string, { focusableRows: boolean; first: string; focused: string }> = {
+  "its first control": { focusableRows: false, first: "", focused: "input" },
+  "its first control that takes focus": {
+    focusableRows: false,
+    first: '<input type="hidden"><button type="button" disabled>Off</button>',
+    focused: "input[aria-label]",
+  },
+  "the row, when that takes focus": { focusableRows: true, first: "", focused: ":scope" },
+};
+for (const [name, { focusableRows, first, focused }] of Object.entries(neighbors)) {
+  test(`focus on a control of a row that is removed goes to a neighbor: ${name}`, async ({
+    page,
+  }) => {
+    await serveMarkup(page, { focusableRows });
+    const { admin, refresh, row } = await openList(page, { mode: "frame" });
+    await goTo(page, "row-264");
+    await row("row-265").locator("button").focus();
+    // Stays, as the server's row is the one that the element holds.
+    await row("row-266").evaluate((neighbor, first) => {
+      neighbor.insertAdjacentHTML("afterbegin", first);
+    }, first);
+    await admin("remove", { id: "row-265" });
+    await refresh();
+    await expect(row("row-266").locator(focused)).toBeFocused();
+    await expect(row("row-265")).not.toBeAttached();
+  });
+}
+
+test("focus goes to the media controls of a neighbor that holds nothing else", async ({ page }) => {
+  await serveMarkup(page, { focusableRows: false });
+  const { admin, refresh, row } = await openList(page, { mode: "frame" });
+  await goTo(page, "row-264");
+  await row("row-265").locator("button").focus();
+  // Stays, as the server's row is the one that the element holds.
+  await row("row-266").evaluate((neighbor) => {
+    neighbor.innerHTML = "<audio controls></audio>";
+  });
+  await admin("remove", { id: "row-265" });
+  await refresh();
+  await expect(row("row-266").locator("audio")).toBeFocused();
+});
+
+/** Has a row that gets focus pass it on to its button, as an application may. */
+const passFocusOn = (page: Page, key: string) =>
+  page.evaluate((key) => {
+    document.addEventListener(
+      "focus",
+      ({ target }) => {
+        if ((target as Element).id === key) (target as Element).querySelector("button")!.focus();
+      },
+      { capture: true },
+    );
+  }, key);
+
+test("focus that a neighbor passes on stays where it was passed", async ({ page }) => {
+  const { admin, refresh, row } = await openList(page, { mode: "frame" });
+  await goTo(page, "row-264");
+  await row("row-265").focus();
+  await passFocusOn(page, "row-266");
+  await admin("remove", { id: "row-265" });
+  await refresh();
+  await expect(row("row-266").locator("button")).toBeFocused();
+});
+
+// On `main` too: the neighbor is focused at once, and a row with focus is pinned.
+test.fixme("a neighbor that gets focus is still updated by the refresh", async ({ page }) => {
+  const { admin, refresh, row } = await openList(page, { mode: "frame" });
+  await goTo(page, "row-264");
+  await row("row-265").focus();
+  await admin("bump", { id: "row-266" });
+  await admin("remove", { id: "row-265" });
+  await admin("hold");
+  await refresh();
+  await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
+  await admin("release");
+  await expect(row("row-266")).toBeFocused();
+  await expect(row("row-266").locator(".t")).toHaveText("cards row-266 rev 1");
+});
+
+test("focus that a neighbor hands back is not given to a control in it", async ({ page }) => {
+  const { admin, refresh, row } = await openList(page, { mode: "frame" });
+  await goTo(page, "row-264");
+  await row("row-265").focus();
+  await handFocusBack(page, "row-266");
+  await admin("remove", { id: "row-265" });
+  await refresh();
+  await expect.poll(() => page.evaluate(() => window.handedBack)).toBe(1);
+  await expect(row("row-265")).not.toBeAttached();
+  expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("BODY");
+  expect(await page.evaluate(() => window.handedBack)).toBe(1);
+});
+
+test("focus stays in a row when its row moves to another list", async ({ page, browserName }) => {
+  const markup: Markup = { focusableRows: false };
+  await serveMarkup(page, markup);
+  const { admin, expectKeysMatchServer, refresh } = await openList(page, { mode: "frame" });
+  await goTo(page, "row-264");
+  await page.locator("#row-265 button").focus();
+  await admin("remove", { id: "row-265" });
+  markup.moved = "row-265";
+  await refresh();
+  await expectKeysMatchServer();
+  // Where the browser keeps focus on a control that is moved, it is left there. WebKit
+  // drops it, and then the neighbor gets it as for a row that is gone.
+  const holder = browserName === "webkit" ? "#rows > #row-266 input" : "#other > #row-265 button";
+  await expect(page.locator(holder)).toBeFocused();
+});
+
 test("focus that has moved on is not taken back", async ({ page }) => {
   const fixture = await setUp(page, {});
   const { admin, row } = fixture;
@@ -446,6 +557,41 @@ test("focus returns to the same control when its row is rebuilt", async ({ page 
   await expect(button).toBeFocused();
   expect(await button.evaluate((element) => "original" in element)).toBe(false);
 });
+
+const lostControls = [
+  ["disabled", "kept"],
+  ["disabled", "rebuilt"],
+  ['style="visibility: hidden"', "kept"],
+] as const;
+for (const [attribute, how] of lostControls) {
+  const name = attribute === "disabled" ? "disabled" : "hidden";
+  test(`focus stays in its row when its control is ${name} and ${how}`, async ({ page }) => {
+    const markup: Markup = {};
+    await serveMarkup(page, markup);
+    const { list, refresh, row } = await openList(page);
+    // Focus pins no row here, so the row is updated under the reader.
+    await list.evaluate((host) => {
+      host.setAttribute("pin", "[data-keep]");
+      host.addEventListener("turbo:before-morph-attribute", (event) => {
+        if ((event as CustomEvent<{ attributeName: string }>).detail.attributeName === "pin") {
+          event.preventDefault();
+        }
+      });
+    });
+    if (how === "rebuilt") {
+      await page.evaluate(() => {
+        // Without it, the row's content is replaced.
+        Object.assign(window, { Turbo: { ...window.Turbo, morphElements: undefined } });
+      });
+    }
+    const button = row("row-5").locator("button");
+    await button.focus();
+    markup.button = ["row-5", attribute];
+    await refresh();
+    await expect(button).toHaveAttribute(attribute.split("=")[0]!);
+    await expect(row("row-5")).toBeFocused();
+  });
+}
 
 test("a list at its start stays there when rows are added", async ({ page }) => {
   const fixture = await openList(page, { kind: "feed" });
@@ -514,18 +660,148 @@ for (const mode of ["frame", "page"] as const) {
   });
 }
 
-test("a list element that a morph replaces is taken up", async ({ page }) => {
-  const { list, row, stream } = await openList(page);
-  const html = await page.evaluate(async () => {
-    const source = await (await fetch(location.href)).text();
-    const next = new DOMParser().parseFromString(source, "text/html").querySelector("#list")!;
-    // Turbo does not morph one tag into another.
-    return next.outerHTML.replace("<ul ", "<ol ").replace("</ul>", "</ol>");
+const OURS = "turbo-virtual-list: ";
+
+/** The element's warnings that reach the console from now on. */
+function consoleWarnings(page: Page): string[] {
+  const warnings: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "warning" && message.text().startsWith(OURS)) {
+      warnings.push(message.text());
+    }
   });
-  await stream("replace", "list", html, 'method="morph"');
-  await expect(list.locator("> ol")).toBeAttached();
-  await expect(list.locator("> ul")).not.toBeAttached();
-  await goTo(page, "row-900", 10);
-  await expect(row("row-900").locator(".t")).toHaveText("cards row-900 rev 0");
-  await expect(row("row-1")).not.toBeAttached();
+  return warnings;
+}
+
+/** Waits until every warning made so far has arrived, and answers them. */
+async function settled(page: Page, warnings: string[]): Promise<string[]> {
+  await page.evaluate((mark) => console.warn(mark), `${OURS}settled`);
+  await expect.poll(() => warnings.at(-1)).toBe(`${OURS}settled`);
+  return warnings.splice(0).slice(0, -1);
+}
+
+/** Has the server move a row near `key` to the other list, with the reader at `key`, and refreshes. */
+async function moveRowAway(page: Page, fixture: Fixture, markup: Markup, key: string) {
+  const moved = `row-${Number(key.replace("row-", "")) + 3}`;
+  await goTo(page, key);
+  await fixture.admin("remove", { id: moved });
+  markup.moved = moved;
+  await fixture.refresh();
+  await expect(page.locator(`#other > [id="${moved}"]`)).toBeAttached();
+  await fixture.expectKeysMatchServer();
+}
+
+const isListKept = (page: Page) =>
+  page.evaluate(() => window.tagged.every((element) => element.isConnected));
+
+const tagList = (page: Page) =>
+  page.evaluate(() => {
+    window.tagged = [document.querySelector("[data-turbo-virtual-list]")!];
+  });
+
+test("a list element with an id keeps the place when a row moves to another list", async ({
+  page,
+}) => {
+  const warnings = consoleWarnings(page);
+  const markup: Markup = {};
+  await serveMarkup(page, markup);
+  const fixture = await openList(page, { mode: "frame" });
+  await tagList(page);
+  await moveRowAway(page, fixture, markup, "row-264");
+  await expectPlace(page, "row-264", 0);
+  expect(await isListKept(page)).toBe(true);
+  expect(await settled(page, warnings)).toEqual([]);
 });
+
+test("a list element without an id that a morph replaces warns once", async ({ page }) => {
+  const warnings = consoleWarnings(page);
+  const markup: Markup = { listId: false };
+  await serveMarkup(page, markup);
+  const fixture = await openList(page, { mode: "frame" });
+  // Turbo pairs lists by the ids in them. The rows in the DOM and the server's first rows
+  // share none, and the row that moved is in the other list.
+  await tagList(page);
+  await moveRowAway(page, fixture, markup, "row-264");
+  expect(await isListKept(page)).toBe(false);
+  const [warning, ...others] = await settled(page, warnings);
+  expect(warning).toContain("an id that stays the same");
+  expect(others).toEqual([]);
+
+  await tagList(page);
+  await moveRowAway(page, fixture, markup, "row-564");
+  expect(await isListKept(page)).toBe(false);
+  expect(await settled(page, warnings)).toEqual([]);
+});
+
+const unstableIds: Record<string, string | false> = { changes: "rows-2", "is gone": false };
+for (const [name, next] of Object.entries(unstableIds)) {
+  test(`a list element whose id ${name} when a morph replaces it warns`, async ({ page }) => {
+    const warnings = consoleWarnings(page);
+    const markup: Markup = {};
+    await serveMarkup(page, markup);
+    const { refresh } = await openList(page, { mode: "frame" });
+    await goTo(page, "row-264");
+    await tagList(page);
+    markup.listId = next;
+    await refresh();
+    expect(await isListKept(page)).toBe(false);
+    const [warning, ...others] = await settled(page, warnings);
+    expect(warning).toContain("an id that stays the same");
+    expect(others).toEqual([]);
+  });
+}
+
+test("a list element without an id that a morph replaces along with src does not warn", async ({
+  page,
+}) => {
+  const warnings = consoleWarnings(page);
+  const markup: Markup = { listId: false };
+  await serveMarkup(page, markup);
+  const fixture = await openList(page, { mode: "frame" });
+  await tagList(page);
+  // Another src is another list, which opens afresh in any case.
+  markup.srcParameter = "other";
+  await moveRowAway(page, fixture, markup, "row-264");
+  expect(await isListKept(page)).toBe(false);
+  await expect(fixture.list).toHaveAttribute("src", /other=1/);
+  expect(await settled(page, warnings)).toEqual([]);
+});
+
+test("a list element without an id that a script replaces does not warn", async ({ page }) => {
+  const warnings = consoleWarnings(page);
+  await serveMarkup(page, { listId: false });
+  const { list, row } = await openList(page);
+  await list.evaluate((host) => {
+    const old = host.querySelector("[data-turbo-virtual-list]")!;
+    old.replaceWith(old.cloneNode(true));
+    // The same keys, but a change that the element acts on.
+    host.setAttribute("keys", `${host.getAttribute("keys")} `);
+  });
+  await goTo(page, "row-900", 10);
+  await expect(row("row-1")).not.toBeAttached();
+  expect(await settled(page, warnings)).toEqual([]);
+});
+
+for (const listId of [true, false]) {
+  test(`a list element that a morph replaces for another tag is taken up, ${listId ? "with" : "without"} an id`, async ({
+    page,
+  }) => {
+    const warnings = consoleWarnings(page);
+    await serveMarkup(page, { listId });
+    const { list, row, stream } = await openList(page);
+    const html = await page.evaluate(async () => {
+      const source = await (await fetch(location.href)).text();
+      const next = new DOMParser().parseFromString(source, "text/html").querySelector("#list")!;
+      // Turbo does not morph one tag into another.
+      return next.outerHTML.replace("<ul ", "<ol ").replace("</ul>", "</ol>");
+    });
+    await stream("replace", "list", html, 'method="morph"');
+    await expect(list.locator("> ol")).toBeAttached();
+    await expect(list.locator("> ul")).not.toBeAttached();
+    await goTo(page, "row-900", 10);
+    await expect(row("row-900").locator(".t")).toHaveText("cards row-900 rev 0");
+    await expect(row("row-1")).not.toBeAttached();
+    // An id would not have kept this list.
+    expect(await settled(page, warnings)).toEqual([]);
+  });
+}

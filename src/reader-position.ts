@@ -40,6 +40,14 @@ export class ReaderPosition {
   readonly #place = new PlaceKeeper();
   /** Under way until settled; until then its row is the pending place. */
   #reveal: Reveal | null = null;
+  /**
+   * When the reveal was last called whose place may still be pending, on the clock of
+   * `Event.timeStamp`; 0 after a release. Outlasts the reveal's promise, which settles as
+   * soon as the row is there, while the place is held for as long as rows that can move
+   * it are loading. Not set back when the place is reached: no event from before it can
+   * come by then.
+   */
+  #revealedAt = 0;
   /** Where the scroller was when we last scrolled, rendered or noticed a scroll. */
   #settledAt = 0;
   /** Where the scroller was when the place was last recorded. */
@@ -53,10 +61,13 @@ export class ReaderPosition {
     this.#options = options;
     this.#scroller = options.scroller;
     for (const type of TAKEOVERS) {
-      this.#scroller.target.addEventListener(type, () => this.release(), {
-        passive: true,
-        signal: options.signal,
-      });
+      this.#scroller.target.addEventListener(
+        type,
+        (event) => {
+          if (!this.#isBeforeReveal(event)) this.release();
+        },
+        { passive: true, signal: options.signal },
+      );
     }
   }
 
@@ -163,6 +174,7 @@ export class ReaderPosition {
     this.catchUp();
     this.release();
     this.#reveal = new Reveal(key, options);
+    this.#revealedAt = performance.now();
     this.#place.pending = { key, offset: 0 };
     this.#scroller.startSeeking(this);
     return this.#reveal.promise;
@@ -174,6 +186,7 @@ export class ReaderPosition {
     if (this.#place.pending) this.#virtualizer?.cancelScroll();
     this.#place.release();
     this.#scroller.stopSeeking(this);
+    this.#revealedAt = 0;
     this.#reveal = null;
     reveal?.settle(null);
   }
@@ -240,6 +253,17 @@ export class ReaderPosition {
     this.#record();
     place.lastAtEdge = this.#isAtEdge(virtualizer);
     this.#settleReveal(virtualizer, rows);
+  }
+
+  /**
+   * Whether `event` began before the reveal was called whose place is pending: the one
+   * whose listener called it, or one that was already on its way. So it is not the
+   * reader's answer to that reveal.
+   */
+  #isBeforeReveal(event: Event): boolean {
+    // Both clocks are rounded alike, so an event of the same instant is no later. Without
+    // a time there is nothing to tell by, and the event counts as the reader's.
+    return event.timeStamp > 0 && event.timeStamp <= this.#revealedAt;
   }
 
   /** Whether the list's first row, or its last when held at its end, is at its edge. */

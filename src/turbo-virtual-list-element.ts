@@ -76,6 +76,14 @@ export class TurboVirtualListElement extends HTMLElement {
   /** Whether to open at the start of the list, and not where the scroller is. */
   #returnsToStart = false;
   #hasWarnedOfInline = false;
+  #hasWarnedOfReplacedList = false;
+  #hasWarnedOfMargins = false;
+  /** Whether enough rows have been looked at for margins since the element started. */
+  #hasCheckedMargins = false;
+  /** The rows looked at so far. */
+  #checkedForMargins = new WeakSet<Element>();
+  /** Whether Turbo has begun to morph the element since the last update. */
+  #isMorphed = false;
 
   /**
    * Where pages come from: an {@link HttpPageSource} on `src`, unless set. One that is set
@@ -116,10 +124,13 @@ export class TurboVirtualListElement extends HTMLElement {
   /**
    * Scrolls to a row and waits until its content is mounted.
    *
-   * @param options - `focus` does nothing on a row that is not focusable.
+   * @param options - `focus` focuses the row, or the first element in it that takes focus
+   * when the row itself is not focusable.
    * @returns The row, or null when it is not in the list, could not be loaded, or
    * something else came first: the reader, another call (also on another list in the
-   * same scroller), a new `src`. By then the list may already have scrolled.
+   * same scroller), a new `src`. By then the list may already have scrolled. A key press
+   * or pointer press that began before the call is not the reader coming first, so this
+   * can be called from a listener of such an event.
    *
    * A list that is known to be stale answers no row, not even one that it shows, as the
    * order of any row may be wrong. It answers null at once: call again after the
@@ -202,11 +213,17 @@ export class TurboVirtualListElement extends HTMLElement {
     if (this.#updateQueued) return;
     this.#updateQueued = true;
     queueMicrotask(() => {
-      // A morph can replace the list itself, for one with another tag.
+      // A morph can replace the list itself: for one with another tag, or when Turbo does
+      // not take the two for the same element.
       const replaced = this.#running && this.#list.parentElement !== this;
-      const restart = !this.#running || replaced || this.getAttribute("src") !== this.#src;
+      const isSameList = this.getAttribute("src") === this.#src;
+      const restart = !this.#running || replaced || !isSameList;
+      const isMorphed = this.#isMorphed;
+      this.#isMorphed = false;
       this.#updateQueued = false;
       if (!this.#connected) return;
+      // Another `src` is another list, which opens afresh in any case.
+      if (replaced && isMorphed && isSameList) this.#warnOfReplacedList();
       if (restart) {
         this.#stop();
         this.#start();
@@ -242,6 +259,8 @@ export class TurboVirtualListElement extends HTMLElement {
     const isSeenBefore = renderer.clear();
 
     this.#src = this.getAttribute("src");
+    this.#hasCheckedMargins = false;
+    this.#checkedForMargins = new WeakSet();
     this.#list = list;
     this.#scroller = scroller;
     this.#renderer = renderer;
@@ -287,7 +306,10 @@ export class TurboVirtualListElement extends HTMLElement {
       onChange: () => this.#render(),
     });
     const disconnectTurbo = connectTurbo(this, list, {
-      refreshStarting: () => this.#refreshStarting(),
+      refreshStarting: () => {
+        this.#isMorphed = true;
+        this.#refreshStarting();
+      },
       refreshList: (next) => {
         renderer.adoptAttributes(next);
         this.#refresh.receive([...next.children].map((row) => row.outerHTML));
@@ -362,6 +384,53 @@ export class TurboVirtualListElement extends HTMLElement {
     console.warn(
       "turbo-virtual-list: no rows are loaded while the element is display: inline; " +
         "give it display: block and a height",
+      this,
+    );
+  }
+
+  /**
+   * A row's margin is in neither its measured height nor the padding that stands in for
+   * the rows left out, so each row with one moves the others from where they are taken to
+   * be. Looks at each row with content once, until a render has had two of them: a rule
+   * such as `li + li` gives the first row no margin.
+   */
+  #warnOfMargins(rows: ReadonlyMap<string, HTMLElement>): void {
+    if (this.#hasCheckedMargins || this.#hasWarnedOfMargins) return;
+    const real = [...rows.values()].filter((row) => !this.#renderer.isPlaceholder(row));
+    this.#hasCheckedMargins = real.length >= 2;
+    const px = (length: string) => Number.parseFloat(length) || 0;
+    const hasMargin = real.some((row) => {
+      if (this.#checkedForMargins.has(row)) return false;
+      this.#checkedForMargins.add(row);
+      const { marginTop, marginBottom } = getComputedStyle(row);
+      // An inline margin at the top is ours, for the rows left out above a pinned one.
+      return px(marginBottom) !== 0 || (row.style.marginTop === "" && px(marginTop) !== 0);
+    });
+    if (!hasMargin) return;
+    this.#hasWarnedOfMargins = true;
+    console.warn(
+      "turbo-virtual-list: rows have a margin-top or margin-bottom, which is not counted " +
+        "in the height of the list, so rows are not where the list expects them; " +
+        "use padding inside the rows",
+      this,
+    );
+  }
+
+  /**
+   * Turbo pairs the old list with the new one by their ids, or by ids of rows that both
+   * have. Without either it puts the new list in, the element starts over, and the reader's
+   * place is lost. So it is for a list without an id, and for one whose id is another, or
+   * gone, in the new markup. Not for a list with another tag, which no id would keep.
+   */
+  #warnOfReplacedList(): void {
+    const next = this.#findList();
+    if (this.#hasWarnedOfReplacedList || next?.localName !== this.#list.localName) return;
+    if (this.#list.id !== "" && next.id === this.#list.id) return;
+    this.#hasWarnedOfReplacedList = true;
+    console.warn(
+      "turbo-virtual-list: a morph replaced the list element, and the reader's place is lost; " +
+        "give the element with data-turbo-virtual-list an id that stays the same, " +
+        "so that Turbo morphs it",
       this,
     );
   }
@@ -573,6 +642,7 @@ export class TurboVirtualListElement extends HTMLElement {
       (key) => this.#pins.keys.has(key),
     );
     this.#pages.evicted(removed);
+    this.#warnOfMargins(rows);
     this.#heights.rendered(items, virtualizer.options.scrollMargin);
 
     virtualizer.measureElement(null);

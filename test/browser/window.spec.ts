@@ -407,6 +407,42 @@ test("an inline element that is its own scroller warns once", async ({ page }) =
   expect(warnings[0]).toContain("display: inline");
 });
 
+test("rows with a vertical margin warn once", async ({ page }) => {
+  const { list } = await openList(page);
+  const warnings: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "warning") warnings.push(message.text());
+  });
+  // As where borders of neighboring rows are made to overlap.
+  await page.addStyleTag({ content: "#rows > li { margin-top: -1px }" });
+  await connectFresh(page, {});
+  await list.evaluate((host) => {
+    host.parentElement!.append(host);
+    console.warn("reconnected");
+  });
+  await expect.poll(() => warnings.at(-1)).toBe("reconnected");
+  expect(warnings).toHaveLength(2);
+  expect(warnings[0]).toContain("turbo-virtual-list: ");
+  expect(warnings[0]).toContain("margin");
+});
+
+test("a margin on every row but the first warns once more rows have content", async ({ page }) => {
+  // One row in the markup, and each of the others on a page of its own.
+  await openList(page, { n: 5, pageSize: 1 });
+  const warnings: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "warning") warnings.push(message.text());
+  });
+  await page.addStyleTag({ content: "#rows > li + li { margin-top: -1px }" });
+  await connectFresh(page, {});
+  await expect(page.locator("#row-5 .t")).toBeAttached();
+  await expect(placeholders(page)).toHaveCount(0);
+  await page.evaluate(() => console.warn("loaded"));
+  await expect.poll(() => warnings.at(-1)).toBe("loaded");
+  expect(warnings).toHaveLength(2);
+  expect(warnings[0]).toContain("margin");
+});
+
 test("keys may be separated by any run of whitespace", async ({ page }) => {
   const { list, row } = await openList(page);
   await expect(row("row-2")).toHaveAttribute("data-index", "1");

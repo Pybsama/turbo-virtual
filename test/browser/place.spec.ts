@@ -1,8 +1,25 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-element.ts";
-import { expectPlace, goTo, openList, place, showRow, toEnd, wheelAway } from "./helpers.ts";
+import {
+  expectPlace,
+  goTo,
+  handFocusBack,
+  openList,
+  place,
+  serveMarkup,
+  showRow,
+  toEnd,
+  wheelAway,
+} from "./helpers.ts";
 
 type RevealOptions = Parameters<TurboVirtualListElement["reveal"]>[1];
+
+declare global {
+  interface Window {
+    /** What the reveals made during an event resolve with, as ids. */
+    revealed: Promise<(string | null)[]>;
+  }
+}
 
 // The rows mounted around row-900 are on two pages.
 const PAGES_AROUND_ROW_900 = 2;
@@ -66,6 +83,73 @@ test("reveal with focus moves focus to the row", async ({ page }) => {
   await reveal(page, "row-900", { focus: true });
   await expect(row("row-900")).toBeFocused();
   await expectPlace(page, "row-900", 0);
+});
+
+test("reveal with focus moves focus into a row that cannot take it", async ({ page }) => {
+  await serveMarkup(page, { focusableRows: false });
+  const { row } = await openList(page);
+  await reveal(page, "row-900", { focus: true });
+  await expect(row("row-900").locator("input")).toBeFocused();
+  await expectPlace(page, "row-900", 0);
+});
+
+test("reveal with focus leaves focus where the row passes it on", async ({ page }) => {
+  const { row } = await openList(page);
+  await page.evaluate(() => {
+    document.addEventListener(
+      "focus",
+      ({ target }) => {
+        if ((target as Element).id === "row-900") {
+          (target as Element).querySelector("button")!.focus();
+        }
+      },
+      { capture: true },
+    );
+  });
+  await reveal(page, "row-900", { focus: true });
+  await expect(row("row-900").locator("button")).toBeFocused();
+});
+
+test("reveal with focus leaves focus where the row hands it back", async ({ page }) => {
+  await openList(page);
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML("beforeend", '<button id="outside">Outside</button>');
+  });
+  await page.locator("#outside").focus();
+  await handFocusBack(page, "row-900");
+  await reveal(page, "row-900", { focus: true });
+  await expect(page.locator("#outside")).toBeFocused();
+  expect(await page.evaluate(() => window.handedBack)).toBe(1);
+});
+
+test("reveal with focus resolves where controls hide the methods of their form", async ({
+  page,
+}) => {
+  const errors: Error[] = [];
+  page.on("pageerror", (error) => errors.push(error));
+  await serveMarkup(page, { focusableRows: false });
+  const { list, row } = await openList(page);
+  await goTo(page, "row-900");
+  // A form has its controls as properties, by their names.
+  await row("row-900").evaluate((element) => {
+    const names = ["focus", "addEventListener", "removeEventListener"];
+    names.push("matches", "closest", "checkVisibility");
+    const controls = names.map((name) => `<input name="${name}">`).join("");
+    element.insertAdjacentHTML("afterbegin", `<form tabindex="0">${controls}</form>`);
+  });
+  const reveal = () =>
+    list.evaluate((host: TurboVirtualListElement) =>
+      Promise.race([
+        host.reveal("row-900", { focus: true }).then((found) => found?.id),
+        new Promise((resolve) => setTimeout(() => resolve("pending"), 1000)),
+      ]),
+    );
+  expect(await reveal()).toBe("row-900");
+  await expect(row("row-900").locator("form")).toBeFocused();
+  // Again, now that the form is the active element.
+  expect(await reveal()).toBe("row-900");
+  await expect(row("row-900").locator("form")).toBeFocused();
+  expect(errors).toEqual([]);
 });
 
 for (const align of ["center", "end"] as const) {
@@ -204,6 +288,131 @@ for (const by of ["another reveal", "the wheel"] as const) {
     expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("BODY");
   });
 }
+
+/** Has the next event of `type` reveal each of `keys` from a listener that it reaches first. */
+const revealDuring = (page: Page, type: string, keys: string[]) =>
+  page.evaluate(
+    ([type, keys]) => {
+      document.addEventListener(
+        type,
+        (event) => {
+          // Or the key would scroll the list, which is the reader taking over.
+          event.preventDefault();
+          const host = document.querySelector<TurboVirtualListElement>("#list")!;
+          window.revealed = Promise.all(
+            keys.map(async (key) => (await host.reveal(key))?.id ?? null),
+          );
+        },
+        { capture: true, once: true },
+      );
+    },
+    [type, keys] as const,
+  );
+
+/** What the reveals of {@link revealDuring} resolved with, as ids. */
+const revealedDuring = (page: Page) => page.evaluate(() => window.revealed);
+
+const takeovers: Record<string, (page: Page) => Promise<void>> = {
+  keydown: (page) => page.keyboard.press("End"),
+  pointerdown: (page) => page.mouse.click(200, 300),
+};
+for (const [type, act] of Object.entries(takeovers)) {
+  test(`a reveal from a ${type} listener is not canceled by that event`, async ({ page }) => {
+    const { row } = await openList(page);
+    await row("row-1").focus();
+    await revealDuring(page, type, ["row-900"]);
+    await act(page);
+    expect(await revealedDuring(page)).toEqual(["row-900"]);
+    await expectPlace(page, "row-900", 0);
+  });
+}
+
+/**
+ * Opens a feed of six rows whose last row loads only when the function that is answered
+ * is called. Until then the list is too short for row-2, which is in the markup, to
+ * reach the top: a reveal of it settles at once, and its place is held for the row to come.
+ */
+async function openShortFeed(page: Page) {
+  let load!: () => void;
+  const held = new Promise<void>((resolve) => {
+    load = resolve;
+  });
+  await page.route(
+    (url) => url.pathname === "/rows",
+    async (route) => {
+      await held;
+      await route.continue();
+    },
+  );
+  const fixture = await openList(page, { kind: "feed", n: 6, pageSize: 5 });
+  await expect(fixture.row("row-2")).toBeAttached();
+  await fixture.row("row-6").focus();
+  return { ...fixture, load };
+}
+
+/** Lets the last row of {@link openShortFeed} load, and answers the top row once it has. */
+async function topRowOnceLoaded(page: Page, load: () => void) {
+  load();
+  await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+  await expect(page.locator("#row-1 .t")).toBeAttached();
+  return (await place(page))?.key;
+}
+
+for (const [type, act] of Object.entries(takeovers)) {
+  test(`a place held after a reveal from a ${type} listener outlasts that event`, async ({
+    page,
+  }) => {
+    const { load } = await openShortFeed(page);
+    await revealDuring(page, type, ["row-2"]);
+    await act(page);
+    expect(await revealedDuring(page)).toEqual(["row-2"]);
+    load();
+    await expectPlace(page, "row-2", 0);
+  });
+}
+
+test("a place held after a reveal from a keydown listener is let go at the next key", async ({
+  page,
+}) => {
+  const { load } = await openShortFeed(page);
+  await revealDuring(page, "keydown", ["row-2"]);
+  await page.keyboard.press("End");
+  expect(await revealedDuring(page)).toEqual(["row-2"]);
+  await page.keyboard.press("Shift");
+  expect(await topRowOnceLoaded(page, load)).not.toBe("row-2");
+});
+
+test("a place held after a reveal outside any event is let go at the next key", async ({
+  page,
+}) => {
+  const { load } = await openShortFeed(page);
+  expect(await reveal(page, "row-2")).toMatchObject({ id: "row-2" });
+  await page.keyboard.press("Shift");
+  expect(await topRowOnceLoaded(page, load)).not.toBe("row-2");
+});
+
+test("the later of two reveals from one keydown listener wins", async ({ page }) => {
+  const { row } = await openList(page);
+  await row("row-1").focus();
+  await revealDuring(page, "keydown", ["row-900", "row-1500"]);
+  await page.keyboard.press("End");
+  expect(await revealedDuring(page)).toEqual([null, "row-1500"]);
+  await expectPlace(page, "row-1500", 0);
+});
+
+test("a reveal from a keydown listener resolves null at the next key", async ({ page }) => {
+  const { admin, heldRequests, row } = await openList(page);
+  await row("row-1").focus();
+  await admin("hold");
+  await revealDuring(page, "keydown", ["row-900"]);
+  await page.keyboard.press("End");
+  await heldRequests(PAGES_AROUND_ROW_900);
+  expect(await page.evaluate(() => Promise.race([window.revealed, "pending"]))).toBe("pending");
+  // A key that scrolls nothing, so that only the event can tell.
+  await page.keyboard.press("Shift");
+  expect(await revealedDuring(page)).toEqual([null]);
+  await admin("release");
+});
 
 const endings: Record<string, (host: TurboVirtualListElement) => void> = {
   "the list disconnects": (host) => host.remove(),

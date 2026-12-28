@@ -1,7 +1,10 @@
 import { keyOf } from "./renderer.ts";
 
+// What may take focus, not what does: each is tried. One list for recording a position
+// in a row and for finding it again, so that both count alike.
 const FOCUSABLE =
-  "a[href], area[href], button, input, select, textarea, summary, iframe, [contenteditable], [tabindex]";
+  "a[href], area[href], button, input, select, textarea, summary, iframe, " +
+  "audio[controls], video[controls], [contenteditable], [tabindex]";
 
 /** Which element of which row has focus. */
 export interface FocusRecord {
@@ -23,17 +26,83 @@ export function captureFocus(list: HTMLElement): FocusRecord | null {
 /**
  * Focuses what `record` describes, without scrolling.
  *
- * @param sameRow - False when `row` only stands in for the recorded one; then the
- * row itself is focused.
+ * @param sameRow - False when `row` only stands in for the recorded one. Then the row is
+ * focused, or the first element in it that takes focus when the row cannot.
  */
 export function restoreFocus(row: HTMLElement, record: FocusRecord, sameRow: boolean): void {
-  let target: Element = row;
   if (sameRow) {
-    target = row.contains(record.element) ? record.element : (focusTargets(row)[record.nth] ?? row);
+    const targets = focusTargets(row);
+    const kept = row.contains(record.element) ? (record.element as HTMLElement) : null;
+    // What had focus, or what is in its place. If that no longer takes focus, as a button
+    // that is now disabled, then the row or the first element in it that does.
+    focusFirst([...new Set([kept ?? targets[record.nth] ?? row, ...targets])]);
+  } else if (document.activeElement === record.element) {
+    // Focus has left the list with its row, and stays there unless this row can hold it.
+    focusFirst([row]);
+  } else {
+    focusRow(row);
   }
-  if (document.activeElement !== target) {
-    (target as HTMLElement).focus({ preventScroll: true });
+}
+
+/** Focuses `row`, or the first element in it that takes focus when it cannot, without scrolling. */
+export function focusRow(row: HTMLElement): void {
+  focusFirst(focusTargets(row));
+}
+
+/**
+ * Focuses the first of `targets` that takes focus. Trying is the only test that knows of
+ * everything that keeps an element from it: `disabled`, `inert`, `display: none`, a
+ * hidden input.
+ */
+function focusFirst(targets: readonly HTMLElement[]): void {
+  for (const target of targets) {
+    if (document.activeElement === target) {
+      // Nothing to try on one that is losing focus.
+      if (isLosingFocus(target)) continue;
+      return;
+    }
+    if (takesFocus(target)) return;
   }
+}
+
+/**
+ * Whether the browser is about to take focus from `element`. It still names an element
+ * as the active one for a while after that has been disabled, hidden or made inert.
+ */
+function isLosingFocus(element: HTMLElement): boolean {
+  // By the prototype, as in `takesFocus`: a form can have controls of these names.
+  const { matches, closest, checkVisibility } = Element.prototype;
+  if (matches.call(element, ":disabled") || closest.call(element, "[inert]")) return true;
+  // Not in every browser that the element runs in. Without the option, `visibility: hidden`
+  // does not count; older browsers know it by its first name.
+  const visibility = { visibilityProperty: true, checkVisibilityCSS: true };
+  return checkVisibility?.call(element, visibility) === false;
+}
+
+/**
+ * Tries to focus `target`, and answers whether it got focus, also when a listener has
+ * passed focus on since, or given it back to what had it.
+ */
+function takesFocus(target: HTMLElement): boolean {
+  const before = document.activeElement;
+  let focused = false;
+  const note = () => {
+    focused = true;
+  };
+  // Not the methods as `target` has them: a form has its controls as properties, and one
+  // named `focus` stands in the method's place. Other elements keep their own, as an
+  // SVG element with a `tabindex` is no HTML element.
+  const { addEventListener, removeEventListener } = EventTarget.prototype;
+  const focus = target instanceof HTMLFormElement ? HTMLElement.prototype.focus : target.focus;
+  addEventListener.call(target, "focus", note);
+  try {
+    focus.call(target, { preventScroll: true });
+  } finally {
+    removeEventListener.call(target, "focus", note);
+  }
+  // A document that has no focus itself moves it without an event. A listener cannot
+  // have given it back then.
+  return focused || document.activeElement !== before;
 }
 
 /** Keys of the rows of `list` that match `selector`. */

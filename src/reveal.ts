@@ -1,3 +1,5 @@
+import { focusRow } from "./focus.ts";
+
 /** Where in the viewport to put a revealed row. */
 export type RevealAlign = "start" | "center" | "end";
 
@@ -5,7 +7,7 @@ export type RevealAlign = "start" | "center" | "end";
 export interface RevealOptions {
   /** Default `start`. */
   align?: RevealAlign;
-  /** Whether to focus the row once it is there. */
+  /** Whether to focus the row once it is there, or the first element in it that takes focus. */
   focus?: boolean;
 }
 
@@ -35,7 +37,12 @@ export class Reveal {
 
   /** Call once, with null when the row will not be shown. */
   settle(row: HTMLElement | null): void {
-    if (this.#focus) row?.focus({ preventScroll: true });
+    try {
+      if (this.#focus && row) focusRow(row);
+    } catch (error) {
+      // The row is there all the same, and the caller waits for it.
+      reportError(error);
+    }
     this.#resolve(row);
   }
 }

@@ -8,6 +8,8 @@ declare global {
   interface Window {
     // The published types leave `refresh` out.
     Turbo: TurboGlobal & { session: { refresh(url: string): void } };
+    /** How many times an element in the row of {@link handFocusBack} got focus. */
+    handedBack: number;
   }
 }
 
@@ -163,6 +165,71 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
       await expect.poll(tokens).toEqual(keys);
     },
   };
+}
+
+/** How {@link serveMarkup} changes what the fixture serves. Change it to change later responses. */
+export interface Markup {
+  /** Whether the list element has an id, or the id that it has instead of `rows`. Default true. */
+  listId?: boolean | string;
+  /** Id of a row, and an attribute that the server gives its button. */
+  button?: [key: string, attribute: string];
+  /** A parameter to add to the `src` of the list, which makes it another list. */
+  srcParameter?: string;
+  /** Whether rows can take focus, and not only the input and the button in each. Default true. */
+  focusableRows?: boolean;
+  /** Id of a row that the server has in a second list, `#other`, which comes after the first. */
+  moved?: string;
+}
+
+/** Rewrites the pages, frames and rows of the fixture, which knows one shape of list. */
+export async function serveMarkup(page: Page, markup: Markup): Promise<void> {
+  await page.route(
+    (url) => ["/", "/frame", "/rows"].includes(url.pathname),
+    async (route) => {
+      const response = await route.fetch();
+      let body = await response.text();
+      if (markup.listId === false) body = body.replace(' id="rows"', "");
+      if (typeof markup.listId === "string") body = body.replace('"rows"', `"${markup.listId}"`);
+      if (markup.button) {
+        const [key, attribute] = markup.button;
+        body = body.replace(new RegExp(`<li id="${key}"[^]*?<button `), `$&${attribute} `);
+      }
+      if (markup.srcParameter) {
+        body = body.replace('src="/rows?', `src="/rows?${markup.srcParameter}=1&amp;`);
+      }
+      if (markup.focusableRows === false) body = body.replaceAll(' tabindex="0"', "");
+      const key = markup.moved;
+      const row = key
+        ? `<li id="${key}"><b>${key}</b> <span id="${key}-text" class="t">moved</span> ` +
+          `<input aria-label="note"> <button type="button">Menu</button></li>`
+        : "";
+      body = body.replace(
+        "</turbo-virtual-list>",
+        `</turbo-virtual-list><ul id="other">${row}</ul>`,
+      );
+      await route.fulfill({ response, body });
+    },
+  );
+}
+
+/**
+ * Has the row `key` give focus back to what had it, whenever the row or an element in it
+ * gets focus: as a focus trap does, or a field that is not to be left yet.
+ */
+export async function handFocusBack(page: Page, key: string): Promise<void> {
+  await page.evaluate((key) => {
+    window.handedBack = 0;
+    document.addEventListener(
+      "focus",
+      ({ target, relatedTarget }) => {
+        if (!(target instanceof HTMLElement) || target.closest("[data-index]")?.id !== key) return;
+        window.handedBack++;
+        if (relatedTarget instanceof HTMLElement) relatedTarget.focus();
+        else target.blur();
+      },
+      { capture: true },
+    );
+  }, key);
 }
 
 interface MountedRow {
