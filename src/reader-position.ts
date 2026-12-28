@@ -24,6 +24,8 @@ export interface ReaderPositionOptions {
   isRefuted: () => boolean;
   /** Whether a refresh is to come that may change that. */
   isBeingRefreshed: () => boolean;
+  /** Focuses a row, for a reveal that asks for it. */
+  focusRow: (row: HTMLElement) => void;
   /** Ends all listening. */
   signal: AbortSignal;
 }
@@ -173,7 +175,7 @@ export class ReaderPosition {
     // Or scrolling from before this call would read as the reader taking over.
     this.catchUp();
     this.release();
-    this.#reveal = new Reveal(key, options);
+    this.#reveal = new Reveal(key, options, this.#options.focusRow);
     this.#revealedAt = performance.now();
     this.#place.pending = { key, offset: 0 };
     this.#scroller.startSeeking(this);

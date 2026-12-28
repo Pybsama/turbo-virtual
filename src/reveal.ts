@@ -1,5 +1,3 @@
-import { focusRow } from "./focus.ts";
-
 /** Where in the viewport to put a revealed row. */
 export type RevealAlign = "start" | "center" | "end";
 
@@ -16,13 +14,19 @@ export class Reveal {
   readonly key: string;
   readonly align: RevealAlign;
   readonly promise: Promise<HTMLElement | null>;
-  readonly #focus: boolean;
+  /** Null when the row is not to be focused. */
+  readonly #focusRow: ((row: HTMLElement) => void) | null;
   #resolve!: (row: HTMLElement | null) => void;
 
-  constructor(key: string, { align = "start", focus = false }: RevealOptions) {
+  /** @param focusRow - Focuses a row, for when the options ask for that. */
+  constructor(
+    key: string,
+    { align = "start", focus = false }: RevealOptions,
+    focusRow: (row: HTMLElement) => void,
+  ) {
     this.key = key;
     this.align = align;
-    this.#focus = focus;
+    this.#focusRow = focus ? focusRow : null;
     this.promise = new Promise((resolve) => {
       this.#resolve = resolve;
     });
@@ -41,7 +45,7 @@ export class Reveal {
   /** Call once, with null when the row will not be shown. */
   settle(row: HTMLElement | null): void {
     try {
-      if (this.#focus && row) focusRow(row);
+      if (row) this.#focusRow?.(row);
     } catch (error) {
       // The row is there all the same, and the caller waits for it.
       reportError(error);

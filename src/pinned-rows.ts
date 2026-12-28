@@ -1,4 +1,4 @@
-import { captureFocus, type FocusRecord, restoreFocus, rowOf } from "./focus.ts";
+import { captureFocus, type FocusRecord, focusRow, restoreFocus, rowOf } from "./focus.ts";
 import { keyOf } from "./renderer.ts";
 
 /** What {@link PinnedRows} needs to know of the list. */
@@ -92,6 +92,11 @@ export class PinnedRows {
     const attributes = new MutationObserver(check);
     attributes.observe(this.#list, { attributes: true, subtree: true });
     signal.addEventListener("abort", () => attributes.disconnect());
+  }
+
+  /** Focuses `row` for a reveal, or the first element in it that takes focus when it cannot. */
+  focus(row: HTMLElement): void {
+    focusRow(row);
   }
 
   /**
