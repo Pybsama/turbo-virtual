@@ -6,6 +6,9 @@ const FOCUSABLE =
   "a[href], area[href], button, input, select, textarea, summary, iframe, " +
   "audio[controls], video[controls], [contenteditable], [tabindex]";
 
+/** What has a `focus` method: an HTML, SVG or MathML element. */
+type Focusable = Element & HTMLOrSVGElement;
+
 /** Which element of which row has focus. */
 export interface FocusRecord {
   key: string;
@@ -18,9 +21,10 @@ export interface FocusRecord {
 export function captureFocus(list: HTMLElement): FocusRecord | null {
   const element = document.activeElement;
   const row = element && rowOf(list, element);
-  return (
-    row && { key: keyOf(row), nth: focusTargets(row).indexOf(element as HTMLElement), element }
-  );
+  if (!element || !row) return null;
+  // Any element, as the one with focus need not be among them.
+  const targets: readonly Element[] = focusTargets(row);
+  return { key: keyOf(row), nth: targets.indexOf(element), element };
 }
 
 /**
@@ -32,7 +36,7 @@ export function captureFocus(list: HTMLElement): FocusRecord | null {
 export function restoreFocus(row: HTMLElement, record: FocusRecord, sameRow: boolean): void {
   if (sameRow) {
     const targets = focusTargets(row);
-    const kept = row.contains(record.element) ? (record.element as HTMLElement) : null;
+    const kept = row.contains(record.element) ? (record.element as Focusable) : null;
     // What had focus, or what is in its place. If that no longer takes focus, as a button
     // that is now disabled, then the row or the first element in it that does.
     focusFirst([...new Set([kept ?? targets[record.nth] ?? row, ...targets])]);
@@ -54,7 +58,7 @@ export function focusRow(row: HTMLElement): void {
  * everything that keeps an element from it: `disabled`, `inert`, `display: none`, a
  * hidden input.
  */
-function focusFirst(targets: readonly HTMLElement[]): void {
+function focusFirst(targets: readonly Focusable[]): void {
   for (const target of targets) {
     if (document.activeElement === target) {
       // Nothing to try on one that is losing focus.
@@ -69,7 +73,7 @@ function focusFirst(targets: readonly HTMLElement[]): void {
  * Whether the browser is about to take focus from `element`. It still names an element
  * as the active one for a while after that has been disabled, hidden or made inert.
  */
-function isLosingFocus(element: HTMLElement): boolean {
+function isLosingFocus(element: Element): boolean {
   // By the prototype, as in `takesFocus`: a form can have controls of these names.
   // oxlint-disable-next-line typescript/unbound-method -- called on `element` below
   const { matches, closest, checkVisibility } = Element.prototype;
@@ -84,7 +88,7 @@ function isLosingFocus(element: HTMLElement): boolean {
  * Tries to focus `target`, and answers whether it got focus, also when a listener has
  * passed focus on since, or given it back to what had it.
  */
-function takesFocus(target: HTMLElement): boolean {
+function takesFocus(target: Focusable): boolean {
   const before = document.activeElement;
   let focused = false;
   const note = () => {
@@ -200,6 +204,6 @@ function rowOf(list: HTMLElement, node: Node): HTMLElement | null {
   return (row as HTMLElement | undefined) ?? null;
 }
 
-function focusTargets(row: HTMLElement): HTMLElement[] {
-  return [row, ...row.querySelectorAll<HTMLElement>(FOCUSABLE)];
+function focusTargets(row: HTMLElement): Focusable[] {
+  return [row, ...row.querySelectorAll<Focusable>(FOCUSABLE)];
 }
