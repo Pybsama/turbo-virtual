@@ -33,8 +33,8 @@
   },
   "scripts": {
     "build": "node scripts/build.ts",
-    "prepare": "npm run build",
-    "playground": "npm --prefix playground install && npm --prefix playground run dev",
+    "prepare": "node scripts/build.ts",
+    "playground": "pnpm --dir playground install && pnpm --dir playground run dev",
     "lint": "oxlint",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
@@ -42,10 +42,10 @@
     "test:unit": "vitest run",
     "test:browser": "playwright test",
     "test:playground": "playwright test --config playwright.playground.config.ts",
-    "check": "npm run lint && npm run format:check && npm run typecheck && npm run build && npm run test:unit && npm run test:browser",
+    "check": "pnpm run lint && pnpm run format:check && pnpm run typecheck && pnpm run build && pnpm run test:unit && pnpm run test:browser",
     "changeset": "changeset",
-    "changeset:version": "changeset version && npm install --package-lock-only",
-    "release": "npm run build && changeset publish"
+    "changeset:version": "changeset version && pnpm install --lockfile-only --no-frozen-lockfile",
+    "release": "pnpm run build && changeset publish"
   },
   "dependencies": {
     "@tanstack/virtual-core": "3.22.2"
@@ -68,5 +68,6 @@
       "name": "node",
       "version": ">=24.2"
     }
-  }
+  },
+  "packageManager": "pnpm@12.31.0+sha512.90cdfee8c65ef9820815252693b0ca14d16bb15283fb5729d82b37dc33c46f69a0dc2539c0cca8a7f737a5a1e20a351d630611ce0809504f824daa7e36f4b9d0"
 }

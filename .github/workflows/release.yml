@@ -29,18 +29,21 @@ jobs:
         with:
           # Changelog entries name the commit that added each changeset.
           fetch-depth: 0
-      # changeset publish runs npm, which trades the OIDC token with the
-      # registry (npm 11.5.1 or later, which Node 24 brings).
+      # changeset publish publishes with the package manager of the
+      # repository: it runs pnpm publish, and pnpm trades the OIDC token with
+      # the registry itself, without npm (pnpm 11 or later; package.json names
+      # the version).
+      - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      - run: npm ci
+      - run: pnpm install --frozen-lockfile
       - uses: changesets/action@v2.2.0
         with:
           pr-title: Release Tracking
-          version-script: npm run changeset:version
-          publish-script: npm run release
+          version-script: pnpm run changeset:version
+          publish-script: pnpm run release
         env:
           # For @changesets/changelog-github; the action has its own input.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

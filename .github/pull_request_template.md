@@ -10,7 +10,7 @@
 
 ## Try it
 
-<!-- The shortest way to see it: a page of the playground (`npm run playground`), steps, or a snippet.
+<!-- The shortest way to see it: a page of the playground (`pnpm run playground`), steps, or a snippet.
      Before and after screenshots or a recording for anything visible. -->
 
 ## Not covered

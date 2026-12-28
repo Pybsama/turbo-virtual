@@ -12,11 +12,11 @@ Work in progress. Tested with Turbo 8.0.23 in Chromium, Firefox and WebKit.
 
 ## Playground
 
-To try the element, clone this repository and start the playground, a mailbox of 10,000 messages. It takes Node 24.2 or later.
+To try the element, clone this repository and start the playground, a mailbox of 10,000 messages. It takes Node 24.2 or later and [pnpm](https://pnpm.io/installation).
 
 ```sh
-npm ci
-npm run playground
+pnpm install
+pnpm run playground
 ```
 
 Then open <http://127.0.0.1:4610>. Each page shows one thing the element does: changes to the list while you read, a Turbo Frame, a list that is out of date, a page without Turbo, a log that opens at its end. See [what to try on each page](playground/README.md).
@@ -27,14 +27,14 @@ Then open <http://127.0.0.1:4610>. Each page shows one thing the element does: c
 npm install turbo-virtual
 ```
 
-To use a version that is not released yet, install it from git or from a checkout. npm builds `dist/` during a git install, and `npm ci` does in a checkout; both take Node 24.2 or later.
+To use a version that is not released yet, install it from git or from a checkout. npm builds `dist/` during a git install, and `npm install` does in a checkout; both take Node 24.2 or later. pnpm refuses a git install until the package may run its build: add the key that its error names to `allowBuilds` in your `pnpm-workspace.yaml`.
 
 ```sh
 npm install github:myabc/turbo-virtual
 ```
 
 ```sh
-npm ci --prefix ../turbo-virtual
+npm install --prefix ../turbo-virtual
 npm install ../turbo-virtual
 ```
 
@@ -314,29 +314,29 @@ Result: not yet checked.
 ## Development
 
 ```sh
-npm ci
-npx playwright install
-npm run check
+pnpm install
+pnpm exec playwright install
+pnpm run check
 ```
 
-`npm run check` lints, checks formatting and types, builds, and runs the unit and browser tests. For one browser test file, run `npm run test:browser -- refresh.spec --project=chromium`.
+`pnpm run check` lints, checks formatting and types, builds, and runs the unit and browser tests. For one browser test file, run `pnpm run test:browser refresh.spec --project=chromium`.
 
-To try a change in a browser, use the [playground](playground/README.md): it runs the element from `src`, without a build. `npm run test:playground` checks its pages, in Chromium; run `npm ci --prefix playground` once before, and stop a playground that is running.
+To try a change in a browser, use the [playground](playground/README.md): it runs the element from `src`, without a build. `pnpm run test:playground` checks its pages, in Chromium; run `pnpm --dir playground install` once before, and stop a playground that is running.
 
 ### Updating `@tanstack/virtual-core`
 
 The version is pinned exactly, and Dependabot leaves it alone, because the element relies on parts of virtual-core that are not documented: `_didMount()`, `_willUpdate()`, `shouldAdjustScrollPositionOnItemSizeChange`, `scrollRect` and `scrollOffset`; that it rebuilds its layout when `getItemKey` or `rangeExtractor` is another function; and when it scrolls by itself, which is after `scrollToIndex` and when a measured row has another height. To raise the version by hand:
 
 1. Read what changed in virtual-core between the two versions, for those parts above all.
-2. Set the exact version, without a caret, in `package.json`, and in the table under [Install](#install). Run `npm install`.
-3. Run `npm run check`, with the browser tests in all three browsers. `test/browser/place.spec.ts` guards what depends on virtual-core most: reveals, scrolling next to rows that change height, and rows that load above the reader. The unit test in `src/build.test.ts` fails when virtual-core's license no longer matches `THIRD-PARTY-NOTICES.txt`.
+2. Set the exact version, without a caret, in `package.json`, and in the table under [Install](#install). Run `pnpm install`.
+3. Run `pnpm run check`, with the browser tests in all three browsers. `test/browser/place.spec.ts` guards what depends on virtual-core most: reveals, scrolling next to rows that change height, and rows that load above the reader. The unit test in `src/build.test.ts` fails when virtual-core's license no longer matches `THIRD-PARTY-NOTICES.txt`.
 4. Add a changeset, as the update changes the published package.
 
 ## Releasing
 
 Releases go through [changesets](https://github.com/changesets/changesets):
 
-1. In a pull request that changes what the package does, run `npm run changeset` and commit the file that it writes. A check on every pull request fails without one; for a change that needs no release, such as one to the tests or the workflows, the label `skip changeset` waives it.
+1. In a pull request that changes what the package does, run `pnpm run changeset` and commit the file that it writes. A check on every pull request fails without one; for a change that needs no release, such as one to the tests or the workflows, the label `skip changeset` waives it.
 2. When that is merged to `main`, the Release workflow opens a pull request, "Release Tracking", with the new version and the changelog.
 3. When the release pull request is merged, the workflow publishes to npm and tags the release.
 

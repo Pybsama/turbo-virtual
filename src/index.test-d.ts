@@ -1,4 +1,4 @@
-// Checked by `npm run typecheck`, and never run.
+// Checked by `pnpm run typecheck`, and never run.
 import { expectTypeOf } from "vitest";
 import type { LoadErrorDetail, StaleDetail, TurboVirtualListElement } from "./index.ts";
 
