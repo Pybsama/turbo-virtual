@@ -1,7 +1,10 @@
 import { keyOf } from "./renderer.ts";
 
+// What may take focus, not what does: each is tried. One list for recording a position
+// in a row and for finding it again, so that both count alike.
 const FOCUSABLE =
-  "a[href], area[href], button, input, select, textarea, summary, iframe, [contenteditable], [tabindex]";
+  "a[href], area[href], button, input, select, textarea, summary, iframe, " +
+  "audio[controls], video[controls], [contenteditable], [tabindex]";
 
 /** Which element of which row has focus. */
 export interface FocusRecord {

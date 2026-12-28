@@ -433,6 +433,20 @@ for (const [name, { focusableRows, first, focused }] of Object.entries(neighbors
   });
 }
 
+test("focus goes to the media controls of a neighbor that holds nothing else", async ({ page }) => {
+  await serveMarkup(page, { focusableRows: false });
+  const { admin, refresh, row } = await openList(page, { mode: "frame" });
+  await goTo(page, "row-264");
+  await row("row-265").locator("button").focus();
+  // Stays, as the server's row is the one that the element holds.
+  await row("row-266").evaluate((neighbor) => {
+    neighbor.innerHTML = "<audio controls></audio>";
+  });
+  await admin("remove", { id: "row-265" });
+  await refresh();
+  await expect(row("row-266").locator("audio")).toBeFocused();
+});
+
 /** Has a row that gets focus pass it on to its button, as an application may. */
 const passFocusOn = (page: Page, key: string) =>
   page.evaluate((key) => {
