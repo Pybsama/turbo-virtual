@@ -1,6 +1,15 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-element.ts";
-import { expectPlace, goTo, openList, place, showRow, toEnd, wheelAway } from "./helpers.ts";
+import {
+  expectPlace,
+  goTo,
+  openList,
+  place,
+  serveMarkup,
+  showRow,
+  toEnd,
+  wheelAway,
+} from "./helpers.ts";
 
 type RevealOptions = Parameters<TurboVirtualListElement["reveal"]>[1];
 
@@ -73,6 +82,31 @@ test("reveal with focus moves focus to the row", async ({ page }) => {
   await reveal(page, "row-900", { focus: true });
   await expect(row("row-900")).toBeFocused();
   await expectPlace(page, "row-900", 0);
+});
+
+test("reveal with focus moves focus into a row that cannot take it", async ({ page }) => {
+  await serveMarkup(page, { focusableRows: false });
+  const { row } = await openList(page);
+  await reveal(page, "row-900", { focus: true });
+  await expect(row("row-900").locator("input")).toBeFocused();
+  await expectPlace(page, "row-900", 0);
+});
+
+test("reveal with focus leaves focus where the row passes it on", async ({ page }) => {
+  const { row } = await openList(page);
+  await page.evaluate(() => {
+    document.addEventListener(
+      "focus",
+      ({ target }) => {
+        if ((target as Element).id === "row-900") {
+          (target as Element).querySelector("button")!.focus();
+        }
+      },
+      { capture: true },
+    );
+  });
+  await reveal(page, "row-900", { focus: true });
+  await expect(row("row-900").locator("button")).toBeFocused();
 });
 
 for (const align of ["center", "end"] as const) {

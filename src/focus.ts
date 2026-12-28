@@ -23,16 +23,37 @@ export function captureFocus(list: HTMLElement): FocusRecord | null {
 /**
  * Focuses what `record` describes, without scrolling.
  *
- * @param sameRow - False when `row` only stands in for the recorded one; then the
- * row itself is focused.
+ * @param sameRow - False when `row` only stands in for the recorded one. Then the row is
+ * focused, or the first element in it that takes focus when the row cannot.
  */
 export function restoreFocus(row: HTMLElement, record: FocusRecord, sameRow: boolean): void {
-  let target: Element = row;
   if (sameRow) {
-    target = row.contains(record.element) ? record.element : (focusTargets(row)[record.nth] ?? row);
+    const kept = row.contains(record.element) ? (record.element as HTMLElement) : null;
+    focusFirst([kept ?? focusTargets(row)[record.nth] ?? row]);
+  } else if (document.activeElement === record.element) {
+    // Focus has left the list with its row, and stays there unless this row can hold it.
+    focusFirst([row]);
+  } else {
+    focusRow(row);
   }
-  if (document.activeElement !== target) {
-    (target as HTMLElement).focus({ preventScroll: true });
+}
+
+/** Focuses `row`, or the first element in it that takes focus when it cannot, without scrolling. */
+export function focusRow(row: HTMLElement): void {
+  focusFirst(focusTargets(row));
+}
+
+/**
+ * Focuses the first of `targets` that takes focus. Trying is the only test that knows of
+ * everything that keeps an element from it: `disabled`, `inert`, `display: none`, a
+ * hidden input. Stops as soon as focus has moved, also when a listener has passed it on.
+ */
+function focusFirst(targets: readonly HTMLElement[]): void {
+  for (const target of targets) {
+    const before = document.activeElement;
+    if (before === target) return;
+    target.focus({ preventScroll: true });
+    if (document.activeElement !== before) return;
   }
 }
 

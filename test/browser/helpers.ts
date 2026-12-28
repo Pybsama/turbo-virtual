@@ -165,6 +165,36 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
   };
 }
 
+/** How {@link serveMarkup} changes what the fixture serves. Change it to change later responses. */
+export interface Markup {
+  /** Whether rows can take focus, and not only the input and the button in each. Default true. */
+  focusableRows?: boolean;
+  /** Id of a row that the server has in a second list, `#other`, which comes after the first. */
+  moved?: string;
+}
+
+/** Rewrites the pages, frames and rows of the fixture, which knows one shape of list. */
+export async function serveMarkup(page: Page, markup: Markup): Promise<void> {
+  await page.route(
+    (url) => ["/", "/frame", "/rows"].includes(url.pathname),
+    async (route) => {
+      const response = await route.fetch();
+      let body = await response.text();
+      if (markup.focusableRows === false) body = body.replaceAll(' tabindex="0"', "");
+      const key = markup.moved;
+      const row = key
+        ? `<li id="${key}"><b>${key}</b> <span id="${key}-text" class="t">moved</span> ` +
+          `<input aria-label="note"> <button type="button">Menu</button></li>`
+        : "";
+      body = body.replace(
+        "</turbo-virtual-list>",
+        `</turbo-virtual-list><ul id="other">${row}</ul>`,
+      );
+      await route.fulfill({ response, body });
+    },
+  );
+}
+
 interface MountedRow {
   key: string;
   top: number;

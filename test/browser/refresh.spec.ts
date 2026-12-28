@@ -5,10 +5,12 @@ import {
   type Fixture,
   goTo,
   type ListOptions,
+  type Markup,
   mountedKeys,
   openList,
   place,
   refreshRows,
+  serveMarkup,
   toEnd,
   wheelAway,
 } from "./helpers.ts";
@@ -401,6 +403,87 @@ test("focus waits for a neighbor that is not mounted", async ({ page }) => {
   await expect(row("row-266")).toBeFocused();
   await expect(row("row-265")).not.toBeAttached();
   await expectPlace(page, key, offset);
+});
+
+const neighbors: Record<string, { focusableRows: boolean; first: string; focused: string }> = {
+  "its first control": { focusableRows: false, first: "", focused: "input" },
+  "its first control that takes focus": {
+    focusableRows: false,
+    first: '<input type="hidden"><button type="button" disabled>Off</button>',
+    focused: "input[aria-label]",
+  },
+  "the row, when that takes focus": { focusableRows: true, first: "", focused: ":scope" },
+};
+for (const [name, { focusableRows, first, focused }] of Object.entries(neighbors)) {
+  test(`focus on a control of a row that is removed goes to a neighbor: ${name}`, async ({
+    page,
+  }) => {
+    await serveMarkup(page, { focusableRows });
+    const { admin, refresh, row } = await openList(page, { mode: "frame" });
+    await goTo(page, "row-264");
+    await row("row-265").locator("button").focus();
+    // Stays, as the server's row is the one that the element holds.
+    await row("row-266").evaluate((neighbor, first) => {
+      neighbor.insertAdjacentHTML("afterbegin", first);
+    }, first);
+    await admin("remove", { id: "row-265" });
+    await refresh();
+    await expect(row("row-266").locator(focused)).toBeFocused();
+    await expect(row("row-265")).not.toBeAttached();
+  });
+}
+
+/** Has a row that gets focus pass it on to its button, as an application may. */
+const passFocusOn = (page: Page, key: string) =>
+  page.evaluate((key) => {
+    document.addEventListener(
+      "focus",
+      ({ target }) => {
+        if ((target as Element).id === key) (target as Element).querySelector("button")!.focus();
+      },
+      { capture: true },
+    );
+  }, key);
+
+test("focus that a neighbor passes on stays where it was passed", async ({ page }) => {
+  const { admin, refresh, row } = await openList(page, { mode: "frame" });
+  await goTo(page, "row-264");
+  await row("row-265").focus();
+  await passFocusOn(page, "row-266");
+  await admin("remove", { id: "row-265" });
+  await refresh();
+  await expect(row("row-266").locator("button")).toBeFocused();
+});
+
+// On `main` too: the neighbor is focused at once, and a row with focus is pinned.
+test.fixme("a neighbor that gets focus is still updated by the refresh", async ({ page }) => {
+  const { admin, refresh, row } = await openList(page, { mode: "frame" });
+  await goTo(page, "row-264");
+  await row("row-265").focus();
+  await admin("bump", { id: "row-266" });
+  await admin("remove", { id: "row-265" });
+  await admin("hold");
+  await refresh();
+  await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
+  await admin("release");
+  await expect(row("row-266")).toBeFocused();
+  await expect(row("row-266").locator(".t")).toHaveText("cards row-266 rev 1");
+});
+
+test("focus stays in a row when its row moves to another list", async ({ page, browserName }) => {
+  const markup: Markup = { focusableRows: false };
+  await serveMarkup(page, markup);
+  const { admin, expectKeysMatchServer, refresh } = await openList(page, { mode: "frame" });
+  await goTo(page, "row-264");
+  await page.locator("#row-265 button").focus();
+  await admin("remove", { id: "row-265" });
+  markup.moved = "row-265";
+  await refresh();
+  await expectKeysMatchServer();
+  // Where the browser keeps focus on a control that is moved, it is left there. WebKit
+  // drops it, and then the neighbor gets it as for a row that is gone.
+  const holder = browserName === "webkit" ? "#rows > #row-266 input" : "#other > #row-265 button";
+  await expect(page.locator(holder)).toBeFocused();
 });
 
 test("focus that has moved on is not taken back", async ({ page }) => {

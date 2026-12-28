@@ -116,7 +116,8 @@ export class TurboVirtualListElement extends HTMLElement {
   /**
    * Scrolls to a row and waits until its content is mounted.
    *
-   * @param options - `focus` does nothing on a row that is not focusable.
+   * @param options - `focus` focuses the row, or the first element in it that takes focus
+   * when the row itself is not focusable.
    * @returns The row, or null when it is not in the list, could not be loaded, or
    * something else came first: the reader, another call (also on another list in the
    * same scroller), a new `src`. By then the list may already have scrolled. A key press
