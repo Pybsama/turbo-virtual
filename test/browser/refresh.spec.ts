@@ -558,8 +558,14 @@ test("focus returns to the same control when its row is rebuilt", async ({ page 
   expect(await button.evaluate((element) => "original" in element)).toBe(false);
 });
 
-for (const how of ["kept", "rebuilt"] as const) {
-  test(`focus stays in its row when its control is disabled and ${how}`, async ({ page }) => {
+const lostControls = [
+  ["disabled", "kept"],
+  ["disabled", "rebuilt"],
+  ['style="visibility: hidden"', "kept"],
+] as const;
+for (const [attribute, how] of lostControls) {
+  const name = attribute === "disabled" ? "disabled" : "hidden";
+  test(`focus stays in its row when its control is ${name} and ${how}`, async ({ page }) => {
     const markup: Markup = {};
     await serveMarkup(page, markup);
     const { list, refresh, row } = await openList(page);
@@ -580,9 +586,9 @@ for (const how of ["kept", "rebuilt"] as const) {
     }
     const button = row("row-5").locator("button");
     await button.focus();
-    markup.disabledButton = "row-5";
+    markup.button = ["row-5", attribute];
     await refresh();
-    await expect(button).toBeDisabled();
+    await expect(button).toHaveAttribute(attribute.split("=")[0]!);
     await expect(row("row-5")).toBeFocused();
   });
 }

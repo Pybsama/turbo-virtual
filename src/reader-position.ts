@@ -41,9 +41,11 @@ export class ReaderPosition {
   /** Under way until settled; until then its row is the pending place. */
   #reveal: Reveal | null = null;
   /**
-   * When the reveal was called whose place is pending, on the clock of `Event.timeStamp`;
-   * 0 without one. Outlasts the reveal's promise, which settles as soon as the row is
-   * there, while the place is held for as long as rows that can move it are loading.
+   * When the reveal was last called whose place may still be pending, on the clock of
+   * `Event.timeStamp`; 0 after a release. Outlasts the reveal's promise, which settles as
+   * soon as the row is there, while the place is held for as long as rows that can move
+   * it are loading. Not set back when the place is reached: no event from before it can
+   * come by then.
    */
   #revealedAt = 0;
   /** Where the scroller was when we last scrolled, rendered or noticed a scroll. */

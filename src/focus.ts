@@ -56,7 +56,11 @@ export function focusRow(row: HTMLElement): void {
  */
 function focusFirst(targets: readonly HTMLElement[]): void {
   for (const target of targets) {
-    if (document.activeElement === target && !isLosingFocus(target)) return;
+    if (document.activeElement === target) {
+      // Nothing to try on one that is losing focus.
+      if (isLosingFocus(target)) continue;
+      return;
+    }
     if (takesFocus(target)) return;
   }
 }
@@ -66,9 +70,13 @@ function focusFirst(targets: readonly HTMLElement[]): void {
  * as the active one for a while after that has been disabled, hidden or made inert.
  */
 function isLosingFocus(element: HTMLElement): boolean {
-  if (element.matches(":disabled") || element.closest("[inert]")) return true;
-  // Not in every browser that the element runs in.
-  return element.checkVisibility?.() === false;
+  // By the prototype, as in `takesFocus`: a form can have controls of these names.
+  const { matches, closest, checkVisibility } = Element.prototype;
+  if (matches.call(element, ":disabled") || closest.call(element, "[inert]")) return true;
+  // Not in every browser that the element runs in. Without the option, `visibility: hidden`
+  // does not count; older browsers know it by its first name.
+  const visibility = { visibilityProperty: true, checkVisibilityCSS: true };
+  return checkVisibility?.call(element, visibility) === false;
 }
 
 /**
