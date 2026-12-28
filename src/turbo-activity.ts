@@ -70,12 +70,13 @@ class TurboActivity {
       const { target, detail } = event;
       this.#responses.set(detail.fetchResponse, event);
       const isOnRoot = target === document.documentElement;
-      if (isOnRoot && !this.#isOfVisit()) {
+      const own = isOnRoot ? this.#requestOfVisit() : null;
+      if (isOnRoot && !own) {
         // It may be all that is heard of the visit, but a refresh now could cancel it.
         if (this.#visit?.signal) endLater(this.#visitEnd(), LOAD_PATIENCE);
         return;
       }
-      this.#answeredFor(isOnRoot ? this.#visit!.signal! : this.#requestFor(target));
+      this.#answeredFor(isOnRoot ? own : this.#requestFor(target));
       const end = isOnRoot ? this.#visitEnd() : this.#frameEnd(target);
       // Turbo stops without an event when the body breaks off, or rendering it fails.
       detail.fetchResponse.responseHTML.then(() => {
@@ -227,16 +228,19 @@ class TurboActivity {
     return undefined;
   }
 
-  /** Whether a response on `<html>` can only be the visit's, as Turbo does not say whose it is. */
-  #isOfVisit(): boolean {
+  /**
+   * The visit's request, when a response on `<html>` can only be the visit's, as Turbo does
+   * not say whose it is. Else null.
+   */
+  #requestOfVisit(): AbortSignal | null {
     const own = this.#visit?.signal;
-    if (!own || !this.#requests.has(own)) return false;
+    if (!own || !this.#requests.has(own)) return null;
     for (const [signal, target] of this.#requests) {
       const isOnRoot =
         target === document.documentElement || !(target instanceof Node && target.isConnected);
-      if (signal !== own && isOnRoot) return false;
+      if (signal !== own && isOnRoot) return null;
     }
-    return true;
+    return own;
   }
 
   #submitted(event: SubmitEvent): void {

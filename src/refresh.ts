@@ -81,10 +81,10 @@ export class Refresh {
     this.abandon();
 
     const placeKey = place && keys.survivor(place.key, previous);
-    position.restore(placeKey === null ? null : { key: placeKey, offset: place!.offset });
+    position.restore(place && placeKey !== null ? { key: placeKey, offset: place.offset } : null);
 
     const focusKey = focus && keys.survivor(focus.key, previous);
-    this.#focus = focusKey === null ? null : { key: focusKey, record: focus!.record };
+    this.#focus = focus && focusKey !== null ? { key: focusKey, record: focus.record } : null;
     // Moving a row can blur it, and once unpinned it would be updated.
     if (focusKey !== null && pins.keys.has(focusKey)) pins.hold(focusKey);
   }

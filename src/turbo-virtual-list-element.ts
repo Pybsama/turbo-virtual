@@ -476,7 +476,7 @@ export class TurboVirtualListElement extends HTMLElement {
     try {
       return read();
     } catch (error) {
-      console.error("turbo-virtual-list:", (error as Error).message, this);
+      console.error("turbo-virtual-list:", error instanceof Error ? error.message : error, this);
       return null;
     }
   }

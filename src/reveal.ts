@@ -32,7 +32,10 @@ export class Reveal {
   offset(row: HTMLElement, height: number): number {
     if (this.align === "start") return 0;
     const spare = height - row.getBoundingClientRect().height;
-    return this.align === "end" ? -spare : -spare / 2;
+    if (this.align === "end") return -spare;
+    // Fails to compile when there is another alignment to tell apart.
+    this.align satisfies "center";
+    return -spare / 2;
   }
 
   /** Call once, with null when the row will not be shown. */

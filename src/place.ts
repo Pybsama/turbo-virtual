@@ -42,9 +42,10 @@ export class PlaceKeeper {
     scrollerTop: number,
     loading: boolean,
   ): number {
-    const row = this.pending && rows.get(this.pending.key);
-    if (!row || isPlaceholder(row)) return 0;
-    const delta = row.getBoundingClientRect().top - scrollerTop + this.pending!.offset;
+    const { pending } = this;
+    const row = pending && rows.get(pending.key);
+    if (!pending || !row || isPlaceholder(row)) return 0;
+    const delta = row.getBoundingClientRect().top - scrollerTop + pending.offset;
     if (Math.abs(delta) > TOLERANCE) return delta;
     if (!loading) this.pending = null;
     return 0;
