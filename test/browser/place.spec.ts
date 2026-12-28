@@ -284,6 +284,70 @@ for (const [type, act] of Object.entries(takeovers)) {
   });
 }
 
+/**
+ * Opens a feed of six rows whose last row loads only when the function that is answered
+ * is called. Until then the list is too short for row-2, which is in the markup, to
+ * reach the top: a reveal of it settles at once, and its place is held for the row to come.
+ */
+async function openShortFeed(page: Page) {
+  let load!: () => void;
+  const held = new Promise<void>((resolve) => {
+    load = resolve;
+  });
+  await page.route(
+    (url) => url.pathname === "/rows",
+    async (route) => {
+      await held;
+      await route.continue();
+    },
+  );
+  const fixture = await openList(page, { kind: "feed", n: 6, pageSize: 5 });
+  await expect(fixture.row("row-2")).toBeAttached();
+  await fixture.row("row-6").focus();
+  return { ...fixture, load };
+}
+
+/** Lets the last row of {@link openShortFeed} load, and answers the top row once it has. */
+async function topRowOnceLoaded(page: Page, load: () => void) {
+  load();
+  await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+  await expect(page.locator("#row-1 .t")).toBeAttached();
+  return (await place(page))?.key;
+}
+
+for (const [type, act] of Object.entries(takeovers)) {
+  test(`a place held after a reveal from a ${type} listener outlasts that event`, async ({
+    page,
+  }) => {
+    const { load } = await openShortFeed(page);
+    await revealDuring(page, type, ["row-2"]);
+    await act(page);
+    expect(await revealedDuring(page)).toEqual(["row-2"]);
+    load();
+    await expectPlace(page, "row-2", 0);
+  });
+}
+
+test("a place held after a reveal from a keydown listener is let go at the next key", async ({
+  page,
+}) => {
+  const { load } = await openShortFeed(page);
+  await revealDuring(page, "keydown", ["row-2"]);
+  await page.keyboard.press("End");
+  expect(await revealedDuring(page)).toEqual(["row-2"]);
+  await page.keyboard.press("Shift");
+  expect(await topRowOnceLoaded(page, load)).not.toBe("row-2");
+});
+
+test("a place held after a reveal outside any event is let go at the next key", async ({
+  page,
+}) => {
+  const { load } = await openShortFeed(page);
+  expect(await reveal(page, "row-2")).toMatchObject({ id: "row-2" });
+  await page.keyboard.press("Shift");
+  expect(await topRowOnceLoaded(page, load)).not.toBe("row-2");
+});
+
 test("the later of two reveals from one keydown listener wins", async ({ page }) => {
   const { row } = await openList(page);
   await row("row-1").focus();

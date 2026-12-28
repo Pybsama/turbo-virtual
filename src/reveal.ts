@@ -17,8 +17,6 @@ export class Reveal {
   readonly align: RevealAlign;
   readonly promise: Promise<HTMLElement | null>;
   readonly #focus: boolean;
-  /** When it was called, on the clock of `Event.timeStamp`. */
-  readonly #calledAt = performance.now();
   #resolve!: (row: HTMLElement | null) => void;
 
   constructor(key: string, { align = "start", focus = false }: RevealOptions) {
@@ -28,16 +26,6 @@ export class Reveal {
     this.promise = new Promise((resolve) => {
       this.#resolve = resolve;
     });
-  }
-
-  /**
-   * Whether `event` began before this was called: the one whose listener called it, or
-   * one that was already on its way. So it is not the reader's answer to this reveal.
-   */
-  isAfter(event: Event): boolean {
-    // Both clocks are rounded alike, so an event of the same instant is no later. Without
-    // a time there is nothing to tell by, and the event counts as the reader's.
-    return event.timeStamp > 0 && event.timeStamp <= this.#calledAt;
   }
 
   /** Px that `row` has to sit above the top of a viewport of `height` px. */
