@@ -266,7 +266,12 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#scroller = scroller;
     this.#renderer = renderer;
     this.#keys = keys;
-    this.#pins = new PinnedRows(list, pin);
+    this.#pins = new PinnedRows(list, pin, {
+      isHidden: () => this.#position.isHidden,
+      isPlaceholder: (row) => renderer.isPlaceholder(row),
+      isUnavailable: (key) => this.#pages.unavailable(key),
+      onChange: () => this.#render(),
+    });
     this.#httpSource = src;
     this.#running = new AbortController();
     const { signal } = this.#running;
@@ -298,14 +303,7 @@ export class TurboVirtualListElement extends HTMLElement {
       isBeingRefreshed: () => staleList.isBeingRefreshed,
       signal,
     });
-    this.#refresh = new Refresh({
-      list,
-      pages: this.#pages,
-      pins: this.#pins,
-      position: this.#position,
-      isPlaceholder: (row) => renderer.isPlaceholder(row),
-      onChange: () => this.#render(),
-    });
+    this.#refresh = new Refresh({ pages: this.#pages, pins: this.#pins, position: this.#position });
     const disconnectTurbo = connectTurbo(this, list, {
       refreshStarting: () => {
         this.#isMorphed = true;
@@ -333,11 +331,7 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#warnOfInline();
     this.#layoutChanged(signal);
     observeLayout(this, scroller, list, () => this.#layoutChanged(signal), signal);
-    this.#pins.observe(
-      () => this.#render(),
-      () => this.#position.isHidden,
-      signal,
-    );
+    this.#pins.observe(signal);
   }
 
   async #loadPage(request: PageRequest): Promise<Page> {
@@ -617,7 +611,7 @@ export class TurboVirtualListElement extends HTMLElement {
         if (this.#renderAgain) continue;
         this.#pages.want(virtualizer.getVirtualItems().map((item) => item.index));
         this.#position.afterRender(virtualizer, rows);
-        this.#refresh.afterRender(rows);
+        this.#pins.afterRender(rows);
       }
     } finally {
       this.#rendering = false;
