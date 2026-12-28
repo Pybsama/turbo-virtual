@@ -53,10 +53,14 @@ export class ReaderPosition {
     this.#options = options;
     this.#scroller = options.scroller;
     for (const type of TAKEOVERS) {
-      this.#scroller.target.addEventListener(type, () => this.release(), {
-        passive: true,
-        signal: options.signal,
-      });
+      this.#scroller.target.addEventListener(
+        type,
+        (event) => {
+          // A reveal called while the event was under way is not what the reader reacts to.
+          if (!this.#reveal?.isAfter(event)) this.release();
+        },
+        { passive: true, signal: options.signal },
+      );
     }
   }
 

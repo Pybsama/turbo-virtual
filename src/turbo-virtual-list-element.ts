@@ -119,7 +119,9 @@ export class TurboVirtualListElement extends HTMLElement {
    * @param options - `focus` does nothing on a row that is not focusable.
    * @returns The row, or null when it is not in the list, could not be loaded, or
    * something else came first: the reader, another call (also on another list in the
-   * same scroller), a new `src`. By then the list may already have scrolled.
+   * same scroller), a new `src`. By then the list may already have scrolled. A key press
+   * or pointer press that began before the call is not the reader coming first, so this
+   * can be called from a listener of such an event.
    *
    * A list that is known to be stale answers no row, not even one that it shows, as the
    * order of any row may be wrong. It answers null at once: call again after the

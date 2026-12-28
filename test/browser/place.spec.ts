@@ -4,6 +4,13 @@ import { expectPlace, goTo, openList, place, showRow, toEnd, wheelAway } from ".
 
 type RevealOptions = Parameters<TurboVirtualListElement["reveal"]>[1];
 
+declare global {
+  interface Window {
+    /** What the reveals made during an event resolve with, as ids. */
+    revealed: Promise<(string | null)[]>;
+  }
+}
+
 // The rows mounted around row-900 are on two pages.
 const PAGES_AROUND_ROW_900 = 2;
 
@@ -204,6 +211,67 @@ for (const by of ["another reveal", "the wheel"] as const) {
     expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("BODY");
   });
 }
+
+/** Has the next event of `type` reveal each of `keys` from a listener that it reaches first. */
+const revealDuring = (page: Page, type: string, keys: string[]) =>
+  page.evaluate(
+    ([type, keys]) => {
+      document.addEventListener(
+        type,
+        (event) => {
+          // Or the key would scroll the list, which is the reader taking over.
+          event.preventDefault();
+          const host = document.querySelector<TurboVirtualListElement>("#list")!;
+          window.revealed = Promise.all(
+            keys.map(async (key) => (await host.reveal(key))?.id ?? null),
+          );
+        },
+        { capture: true, once: true },
+      );
+    },
+    [type, keys] as const,
+  );
+
+/** What the reveals of {@link revealDuring} resolved with, as ids. */
+const revealedDuring = (page: Page) => page.evaluate(() => window.revealed);
+
+const takeovers: Record<string, (page: Page) => Promise<void>> = {
+  keydown: (page) => page.keyboard.press("End"),
+  pointerdown: (page) => page.mouse.click(200, 300),
+};
+for (const [type, act] of Object.entries(takeovers)) {
+  test(`a reveal from a ${type} listener is not canceled by that event`, async ({ page }) => {
+    const { row } = await openList(page);
+    await row("row-1").focus();
+    await revealDuring(page, type, ["row-900"]);
+    await act(page);
+    expect(await revealedDuring(page)).toEqual(["row-900"]);
+    await expectPlace(page, "row-900", 0);
+  });
+}
+
+test("the later of two reveals from one keydown listener wins", async ({ page }) => {
+  const { row } = await openList(page);
+  await row("row-1").focus();
+  await revealDuring(page, "keydown", ["row-900", "row-1500"]);
+  await page.keyboard.press("End");
+  expect(await revealedDuring(page)).toEqual([null, "row-1500"]);
+  await expectPlace(page, "row-1500", 0);
+});
+
+test("a reveal from a keydown listener resolves null at the next key", async ({ page }) => {
+  const { admin, heldRequests, row } = await openList(page);
+  await row("row-1").focus();
+  await admin("hold");
+  await revealDuring(page, "keydown", ["row-900"]);
+  await page.keyboard.press("End");
+  await heldRequests(PAGES_AROUND_ROW_900);
+  expect(await page.evaluate(() => Promise.race([window.revealed, "pending"]))).toBe("pending");
+  // A key that scrolls nothing, so that only the event can tell.
+  await page.keyboard.press("Shift");
+  expect(await revealedDuring(page)).toEqual([null]);
+  await admin("release");
+});
 
 const endings: Record<string, (host: TurboVirtualListElement) => void> = {
   "the list disconnects": (host) => host.remove(),
