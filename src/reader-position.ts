@@ -242,7 +242,7 @@ export class ReaderPosition {
   }
 
   /** Scrolls to where the reader should be after a render, and records the place. */
-  afterRender(virtualizer: ListVirtualizer, rows: Map<string, HTMLElement>): void {
+  afterRender(virtualizer: ListVirtualizer, rows: ReadonlyMap<string, HTMLElement>): void {
     const place = this.#place;
     if (place.pending) {
       this.#seek(virtualizer, rows, place.pending);
@@ -305,7 +305,11 @@ export class ReaderPosition {
   }
 
   /** Scrolls towards the pending place, or the last bit when its row is mounted. */
-  #seek(virtualizer: ListVirtualizer, rows: Map<string, HTMLElement>, pending: Place): void {
+  #seek(
+    virtualizer: ListVirtualizer,
+    rows: ReadonlyMap<string, HTMLElement>,
+    pending: Place,
+  ): void {
     const { indexOf, isPlaceholder, isLoading, isConfirmed, isUnavailable } = this.#options;
     const row = rows.get(pending.key);
     if (!row || isPlaceholder(row)) {
@@ -336,7 +340,7 @@ export class ReaderPosition {
     if (start !== undefined) virtualizer.scrollToOffset(start + offset);
   }
 
-  #settleReveal(virtualizer: ListVirtualizer, rows: Map<string, HTMLElement>): void {
+  #settleReveal(virtualizer: ListVirtualizer, rows: ReadonlyMap<string, HTMLElement>): void {
     const reveal = this.#reveal;
     if (!reveal) return;
     const { isPlaceholder, isConfirmed } = this.#options;

@@ -28,7 +28,7 @@ export class Refresh {
   readonly #options: RefreshOptions;
   /** How the reader had it before anything changed. Null when no refresh is under way. */
   #before: { place: Place | null; focus: PendingFocus | null } | null = null;
-  #rows: string[] = [];
+  #rows: readonly string[] = [];
   /** Outlives the refresh when its row has yet to load. */
   #focus: PendingFocus | null = null;
 
@@ -58,7 +58,7 @@ export class Refresh {
   }
 
   /** Takes the HTML of the rows the server sent along. */
-  receive(rows: string[]): void {
+  receive(rows: readonly string[]): void {
     this.#rows = rows;
   }
 
@@ -90,7 +90,7 @@ export class Refresh {
   }
 
   /** Call after a render, with the mounted rows. */
-  afterRender(rows: Map<string, HTMLElement>): void {
+  afterRender(rows: ReadonlyMap<string, HTMLElement>): void {
     if (!this.#focus) return;
     const { pages, pins, isPlaceholder, onChange } = this.#options;
     const { key, record } = this.#focus;

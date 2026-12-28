@@ -37,7 +37,7 @@ export class PlaceKeeper {
    * is real, in place, and nothing is loading that could still move it.
    */
   correction(
-    rows: Map<string, HTMLElement>,
+    rows: ReadonlyMap<string, HTMLElement>,
     isPlaceholder: (row: Element) => boolean,
     scrollerTop: number,
     loading: boolean,

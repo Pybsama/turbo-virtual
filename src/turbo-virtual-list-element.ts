@@ -624,7 +624,7 @@ export class TurboVirtualListElement extends HTMLElement {
     }
   }
 
-  #renderWindow(virtualizer: ListVirtualizer): Map<string, HTMLElement> {
+  #renderWindow(virtualizer: ListVirtualizer): ReadonlyMap<string, HTMLElement> {
     this.#position.beforeRender(virtualizer);
     // Before a row can be evicted.
     if (this.#pins.update()) {

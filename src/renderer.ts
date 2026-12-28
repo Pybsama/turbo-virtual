@@ -12,7 +12,7 @@ export interface RenderItem {
 /** What a render left in the list, and what it took out. */
 export interface RenderResult {
   /** Every mounted row by key, placeholders included. */
-  rows: Map<string, HTMLElement>;
+  rows: ReadonlyMap<string, HTMLElement>;
   /** Keys that were mounted before this render and no longer are. */
   removed: string[];
 }
