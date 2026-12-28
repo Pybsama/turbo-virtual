@@ -717,13 +717,9 @@ test("a change that arrives while typing keeps the draft and the focus", async (
   expect(changes).toEqual(["/mailbox/shuffle"]);
 });
 
-// Records what the element does now, not what it should do. The row with the note is the
-// top row in view, so it should stay where it is as the rows above it mount. Yet the list
-// also scrolls by the change in height of the row below it, as if that were above the view.
-test("present behavior: rows that mount push the top row out of its place", async ({
-  page,
-  request,
-}) => {
+// The row with the note is the top row in view. The list scrolls along with the change in
+// height of the rows above it, but not with that of the row below it.
+test("the top row stays in its place as the rows around it mount", async ({ page, request }) => {
   await page.goto("/live");
   await goTo(page, "msg_4000", 30);
   const row = page.locator("#msg_4001");
@@ -746,12 +742,12 @@ test("present behavior: rows that mount push the top row out of its place", asyn
     return (await row.boundingBox())!.y;
   };
   const first = await topAfter("a");
-  await expect(note).not.toBeInViewport();
+  await expect(note).toBeInViewport();
   // All rows have been measured now, so this one stays where the browser puts it.
   const second = await topAfter("b");
   await expect(note).toBeInViewport();
   // The scroller rounds to whole pixels.
-  expect(Math.abs(second - first - 36)).toBeLessThanOrEqual(1);
+  expect(Math.abs(second - first)).toBeLessThanOrEqual(1);
   await expect(note).toHaveValue("ab");
 });
 
