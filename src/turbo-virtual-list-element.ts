@@ -1,10 +1,10 @@
 import { defaultRangeExtractor, Virtualizer, type Range } from "@tanstack/virtual-core";
 import { reportLoadError } from "./events.ts";
-import { PinnedRows } from "./focus.ts";
 import { HttpPageSource } from "./http-page-source.ts";
 import { KeyList } from "./key-list.ts";
 import { observeLayout } from "./observe-layout.ts";
 import type { Page, PageRequest, PageSource } from "./page-loader.ts";
+import { PinnedRows } from "./pinned-rows.ts";
 import type { Place } from "./place.ts";
 import { ReaderPosition } from "./reader-position.ts";
 import { Refresh } from "./refresh.ts";
@@ -266,7 +266,12 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#scroller = scroller;
     this.#renderer = renderer;
     this.#keys = keys;
-    this.#pins = new PinnedRows(list, pin);
+    this.#pins = new PinnedRows(list, pin, {
+      isHidden: () => this.#position.isHidden,
+      isPlaceholder: (row) => renderer.isPlaceholder(row),
+      isUnavailable: (key) => this.#pages.unavailable(key),
+      onChange: () => this.#render(),
+    });
     this.#httpSource = src;
     this.#running = new AbortController();
     const { signal } = this.#running;
@@ -296,16 +301,10 @@ export class TurboVirtualListElement extends HTMLElement {
       isUnavailable: (key) => this.#pages.unavailable(key),
       isRefuted: () => this.#pages.isRefuted,
       isBeingRefreshed: () => staleList.isBeingRefreshed,
+      focusRow: (row) => this.#pins.focus(row),
       signal,
     });
-    this.#refresh = new Refresh({
-      list,
-      pages: this.#pages,
-      pins: this.#pins,
-      position: this.#position,
-      isPlaceholder: (row) => renderer.isPlaceholder(row),
-      onChange: () => this.#render(),
-    });
+    this.#refresh = new Refresh({ pages: this.#pages, pins: this.#pins, position: this.#position });
     const disconnectTurbo = connectTurbo(this, list, {
       refreshStarting: () => {
         this.#isMorphed = true;
@@ -333,11 +332,7 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#warnOfInline();
     this.#layoutChanged(signal);
     observeLayout(this, scroller, list, () => this.#layoutChanged(signal), signal);
-    this.#pins.observe(
-      () => this.#render(),
-      () => this.#position.isHidden,
-      signal,
-    );
+    this.#pins.observe(signal);
   }
 
   async #loadPage(request: PageRequest): Promise<Page> {
@@ -560,7 +555,7 @@ export class TurboVirtualListElement extends HTMLElement {
    * virtual-core works the range out again by identity.
    */
   #rangeExtractor(): (range: Range) => number[] {
-    const pinned = [...this.#pins.keys]
+    const pinned = [...this.#pins.staysMounted]
       .map((key) => this.#keys.indexOf(key))
       .filter((index) => index !== -1);
     return (range) =>
@@ -617,7 +612,7 @@ export class TurboVirtualListElement extends HTMLElement {
         if (this.#renderAgain) continue;
         this.#pages.want(virtualizer.getVirtualItems().map((item) => item.index));
         this.#position.afterRender(virtualizer, rows);
-        this.#refresh.afterRender(rows);
+        this.#pins.afterRender(rows);
       }
     } finally {
       this.#rendering = false;
@@ -641,7 +636,7 @@ export class TurboVirtualListElement extends HTMLElement {
       virtualizer.getTotalSize(),
       virtualizer.options.scrollMargin,
       (key) => this.#pages.get(key),
-      (key) => this.#pins.keys.has(key),
+      (key) => this.#pins.staysAsIs(key),
     );
     this.#pages.evicted(removed);
     this.#warnOfMargins(rows);
