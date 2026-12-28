@@ -433,7 +433,7 @@ export class TurboVirtualListElement extends HTMLElement {
   }
 
   #open(signal: AbortSignal): void {
-    const heights = (this.#heights = new RowHeights());
+    const heights = (this.#heights = new RowHeights(() => this.#position.edge));
     const virtualizer: ListVirtualizer = new Virtualizer({
       ...this.#options(),
       ...this.#opening(),
@@ -441,7 +441,7 @@ export class TurboVirtualListElement extends HTMLElement {
     if (this.#returnsToStart) this.#renderer.reserve(virtualizer.getTotalSize());
     this.#returnsToStart = false;
     virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item) =>
-      heights.movesReader(item, virtualizer);
+      heights.movesReader(item.index);
     this.#position.attach(virtualizer);
     signal.addEventListener("abort", virtualizer._didMount());
     // Attaches to the scroller. Rendering waits until it has: with no window
@@ -473,7 +473,12 @@ export class TurboVirtualListElement extends HTMLElement {
       rangeExtractor: this.#rangeExtractor(),
       ...this.#scroller.options,
       ...this.#position.scrolling,
-      measureElement: (row, _entry, virtualizer) => this.#heights.measure(row, virtualizer),
+      measureElement: (row, entry, virtualizer) => {
+        // With an entry, virtual-core's observer has seen a change, and there is no render
+        // that has taken in the scrolling first.
+        if (entry) this.#catchUp();
+        return this.#heights.measure(row, virtualizer);
+      },
       onChange: () => this.#render(),
       ...(this.#opensAtEnd && { anchorTo: "end" }),
     };
@@ -504,6 +509,22 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#virtualizer.setOptions(this.#options());
     this.#renderer.reserve(this.#virtualizer.getTotalSize());
     this.#position.approach();
+  }
+
+  /**
+   * Has virtual-core know of scrolling whose event is still to come, or its next correction
+   * would undo it. Renders later: virtual-core is in the middle of measuring.
+   */
+  #catchUp(): void {
+    if (this.#rendering) return;
+    this.#renderAgain = false;
+    this.#rendering = true;
+    try {
+      this.#position.catchUp();
+    } finally {
+      this.#rendering = false;
+    }
+    if (this.#renderAgain) queueMicrotask(() => this.#render());
   }
 
   /** Brings the DOM in line with the window. Safe to call at any time. */
@@ -543,14 +564,16 @@ export class TurboVirtualListElement extends HTMLElement {
     if (Math.abs(scrollMargin - virtualizer.options.scrollMargin) > 0.5) {
       virtualizer.setOptions({ ...virtualizer.options, scrollMargin });
     }
+    const items = virtualizer.getVirtualItems();
     const { rows, removed } = this.#renderer.render(
-      virtualizer.getVirtualItems(),
+      items,
       virtualizer.getTotalSize(),
       virtualizer.options.scrollMargin,
       (key) => this.#pages.get(key),
       (key) => this.#pins.keys.has(key),
     );
     this.#pages.evicted(removed);
+    this.#heights.rendered(items, virtualizer.options.scrollMargin);
 
     virtualizer.measureElement(null);
     for (const row of rows.values()) {

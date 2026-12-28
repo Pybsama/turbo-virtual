@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-element.ts";
-import { expectPlace, goTo, openList, place, toEnd, wheelAway } from "./helpers.ts";
+import { expectPlace, goTo, openList, place, showRow, toEnd, wheelAway } from "./helpers.ts";
 
 type RevealOptions = Parameters<TurboVirtualListElement["reveal"]>[1];
 
@@ -262,6 +262,87 @@ test("a reveal in the same task as a scroll is not canceled by it", async ({ pag
   await expectPlace(page, "row-900", 0);
 });
 
+test("scrolling in an animation frame right after a reveal is not undone", async ({ page }) => {
+  const { list } = await openList(page);
+  await list.evaluate(async (host: TurboVirtualListElement) => {
+    const frame = () => new Promise(requestAnimationFrame);
+    let settled = false;
+    // Asks for each frame ahead of virtual-core, so it scrolls before that has its turn,
+    // and the event of the scroll comes only after both.
+    const scrolled = new Promise<void>((resolve) => {
+      const step = () => {
+        if (!settled) return void requestAnimationFrame(step);
+        host.scrollTop += 30;
+        resolve();
+      };
+      requestAnimationFrame(step);
+    });
+    await host.reveal("row-264");
+    settled = true;
+    await scrolled;
+    // As many as virtual-core goes on for, and some more.
+    for (let i = 0; i < 5; i++) await frame();
+  });
+  await expectPlace(page, "row-264", 30);
+});
+
+test("scrolling after a reveal that settles before its scroll event is not undone", async ({
+  page,
+}) => {
+  const { list } = await openList(page);
+  // As high as placeholders, but for two rows that mount once the reveal has scrolled.
+  await page.addStyleTag({
+    content: "#rows > li { height: 88px } #rows > :is(#row-264, #row-265) { height: 138px }",
+  });
+  const settledBeforeEvent = await list.evaluate(async (host: TurboVirtualListElement) => {
+    const frame = () => new Promise(requestAnimationFrame);
+    const server = host.source!;
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    // The page of rows 257 to 288, held back once it has arrived.
+    const arrived = new Promise<void>((resolve) => {
+      host.source = {
+        async load(request) {
+          const page = await server.load(request);
+          if (request.offset === 256) {
+            resolve();
+            await gate;
+          }
+          return page;
+        },
+      };
+    });
+    host.scrollTop = 270 * 88 + 40;
+    await arrived;
+    // Past the time after which virtual-core takes the scrolling to have ended.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    let settled = false;
+    let events = 0;
+    host.addEventListener("scroll", () => events++);
+    // Asks for each frame ahead of virtual-core, as in the test above.
+    const scrolled = new Promise<void>((resolve) => {
+      const step = () => {
+        if (!settled) return void requestAnimationFrame(step);
+        host.scrollTop += 30;
+        resolve();
+      };
+      requestAnimationFrame(step);
+    });
+    // Mounted above the view, as a placeholder.
+    const revealed = host.reveal("row-269");
+    open();
+    await revealed;
+    settled = true;
+    const before = events === 0;
+    await scrolled;
+    for (let i = 0; i < 5; i++) await frame();
+    return before;
+  });
+  expect(settledBeforeEvent).toBe(true);
+  await expectPlace(page, "row-269", 30);
+});
+
 for (const hidden of [false, true]) {
   const name = hidden ? "a reveal in a list hidden after" : "a reveal after";
   test(`${name} a little scrolling is not canceled by it`, async ({ page }) => {
@@ -367,6 +448,204 @@ test("a row growing above the viewport does not move the reader", async ({ page 
   });
   await expect.poll(async () => (await row("row-262").boundingBox())?.height).toBe(300);
   await expectPlace(page, "row-264", 30);
+});
+
+// Rows of the feed are about 45 to 355 px high, and 180 px as placeholders. In all, the rows
+// mounted above the edge differ from that by more than the 60 px from the edge to the next row.
+for (const [than, key] of [
+  // The 6 rows above are 375 px higher in all, and row-232 is about 135 px lower.
+  ["higher", "row-232"],
+  // The 5 rows above row-235 are about 245 px lower in all, and row-235, at the edge, 85 px higher.
+  ["lower", "row-234"],
+] as const) {
+  test(`rows that load above, ${than} than the estimate, do not move the reader`, async ({
+    page,
+  }) => {
+    const { admin, list, row } = await openList(page, { kind: "feed" });
+    await admin("hold");
+    await showRow(page, 500 - Number(key.replace("row-", "")) + 1);
+    await list.evaluate((host) => {
+      host.scrollTop -= 60;
+    });
+    await expectPlace(page, key, -60);
+
+    await admin("release");
+    await expect(row(key)).toBeAttached();
+    await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+    await expectPlace(page, key, -60);
+  });
+}
+
+test("rows that grow in one render, above and at the edge, do not move the reader", async ({
+  page,
+}) => {
+  const { list } = await openList(page);
+  await goTo(page, "row-264", 30);
+  await list.evaluate((host: TurboVirtualListElement) => {
+    for (const id of ["row-262", "row-263", "row-264"]) {
+      document.getElementById(id)!.style.minHeight = "300px";
+    }
+    // Renders at once, before the element hears of the new heights.
+    host.retry();
+  });
+  await expectPlace(page, "row-264", 30);
+});
+
+/**
+ * Scrolls by `px`, and makes a row 100 px higher in the same task or animation frame. In a
+ * frame, the row is measured before the event of the scroll. Answers the place in between.
+ */
+const scrollAndGrow = (page: Page, when: "task" | "frame", px: number, id: string) =>
+  page.locator("#list").evaluate(
+    async (host, [when, px, id]) => {
+      const frame = () => new Promise(requestAnimationFrame);
+      if (when === "frame") await frame();
+      host.scrollTop += px;
+      const edge = host.getBoundingClientRect().top + host.clientTop;
+      const top = [...host.querySelectorAll("#rows > *")].find(
+        (row) => row.getBoundingClientRect().bottom > edge + 0.5,
+      )!;
+      const place = { key: top.id, offset: edge - top.getBoundingClientRect().top };
+      const row = document.getElementById(id)!;
+      row.style.minHeight = `${row.offsetHeight + 100}px`;
+      for (let i = 0; i < 5; i++) await frame();
+      return place;
+    },
+    [when, px, id] as const,
+  );
+
+for (const when of ["task", "frame"] as const) {
+  test(`scrolling is kept when a row grows in the same ${when}`, async ({ page }) => {
+    await openList(page);
+    await goTo(page, "row-264", 30);
+    await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+    // In view before the scroll, and above the view after it.
+    const { key, offset } = await scrollAndGrow(page, when, 300, "row-265");
+    expect(key).not.toBe("row-264");
+    await expectPlace(page, key, offset);
+  });
+
+  test(`leaving the end is kept when a row grows in the same ${when}`, async ({ page }) => {
+    await openList(page, { kind: "thread" });
+    await toEnd(page);
+    await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+    const { key, offset } = await scrollAndGrow(page, when, -300, "row-500");
+    await expectPlace(page, key, offset);
+  });
+}
+
+/** Opens a list that starts at a fraction of a pixel in its scroller, with rows of whole pixels. */
+async function openAtFraction(page: Page, kind: "cards" | "feed", fraction: number) {
+  const fixture = await openList(page, { kind, scroller: "outer" });
+  await fixture.admin("banner", { height: 21 + fraction });
+  await page.reload();
+  await page.addStyleTag({
+    // The rows of the feed have a min-height of their own.
+    content: `.summary { height: 30px } #rows > li { height: ${kind === "cards" ? 100 : 0}px }`,
+  });
+  const margin = await page.locator("#scroller").evaluate((scroller) => {
+    const list = scroller.querySelector("#rows")!;
+    return list.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  });
+  expect(margin % 1).toBe(fraction);
+  return fixture;
+}
+
+// The scroller rounds each correction, so one by a fraction moves the edge among the rows.
+for (const [name, more] of [
+  ["", 0],
+  [", after a change by a fraction", 0.375],
+] as const) {
+  test(`a row that ends a fraction below the edge counts as above it when it grows${name}`, async ({
+    page,
+  }) => {
+    await openAtFraction(page, "cards", 0.25);
+    await goTo(page, "row-264", 10);
+    // By the reader, as virtual-core remembers the fraction of its own scrolling. Each event
+    // comes before the next frame, and two scrolls in one frame would share one.
+    const below = await page.locator("#scroller").evaluate(async (scroller) => {
+      const frame = () => new Promise(requestAnimationFrame);
+      const row = document.getElementById("row-264")!;
+      const distance = () => row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      await frame();
+      scroller.scrollTop = Math.floor(scroller.scrollTop + distance());
+      await frame();
+      return distance();
+    });
+    expect(below).toBe(0.25);
+    await page.locator("#list").evaluate((host: TurboVirtualListElement, more) => {
+      document.getElementById("row-259")!.style.minHeight = `${140 + more}px`;
+      document.getElementById("row-263")!.style.minHeight = "400px";
+      // Renders at once, before the element hears of the new heights.
+      host.retry();
+    }, more);
+    await expectPlace(page, "row-264", 0);
+  });
+}
+
+for (const [name, more] of [
+  ["", 0],
+  [", after a change by a fraction", 0.625],
+] as const) {
+  test(`a row that starts a fraction above the edge stays when it loads${name}`, async ({
+    page,
+  }) => {
+    const { admin, row } = await openAtFraction(page, "feed", 0.75);
+    // The row above it, which loads with it.
+    await page.addStyleTag({
+      content: `#rows > #row-234 { min-height: ${310 + more}px !important }`,
+    });
+    await admin("hold");
+    const scroller = page.locator("#scroller");
+    await scroller.evaluate((scroller) => {
+      scroller.scrollTop = 267 * 180;
+    });
+    // Row-233, which is 175 px higher than its placeholder.
+    const placeholder = page.locator('#rows > .placeholder[data-index="267"]');
+    await placeholder.evaluate((row) => {
+      const scroller = row.closest("#scroller")!;
+      const below = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      scroller.scrollTop = Math.ceil(scroller.scrollTop + below);
+    });
+    await expectPlace(page, "row-233", 0);
+
+    await admin("release");
+    await expect(row("row-233")).toBeAttached();
+    await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+    await expectPlace(page, "row-233", 0);
+  });
+}
+
+test("the first row in view stays when a row at the edge grows after a reveal", async ({
+  page,
+}) => {
+  await openAtFraction(page, "cards", 0.75);
+  // The rows from 275 to 280 then fill the view but for 0.375 px, so that the reveal goes to
+  // a fraction of a pixel. Most scrollers round it down, and virtual-core remembers it.
+  await page.addStyleTag({ content: "#rows > #row-277 { height: 99.625px }" });
+  await goTo(page, "row-280");
+  await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+  const { below, rounds } = await page
+    .locator("#list")
+    .evaluate(async (host: TurboVirtualListElement) => {
+      const frame = () => new Promise(requestAnimationFrame);
+      await host.reveal("row-280", { align: "end" });
+      // Its scroll event has come by then, but virtual-core still takes it to be scrolling.
+      await frame();
+      const row = document.getElementById("row-274")!;
+      const scroller = host.closest("#scroller")!;
+      const below = row.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top;
+      const rounds = Number.isInteger(scroller.scrollTop);
+      row.style.minHeight = "300px";
+      // Renders at once, before the element hears of the new height.
+      host.retry();
+      return { below, rounds };
+    });
+  // More than half a pixel is in view, so the row is the first. In Firefox, which does not
+  // round, it is less, so the next row is, and the scroller is where virtual-core has it.
+  expect(below).toBeCloseTo(rounds ? 0.75 : 0.375, 1);
+  if (rounds) await expectPlace(page, "row-274", 99.25);
+  else await expectPlace(page, "row-275", -0.375);
 });
 
 test("a render before the scroll event does not undo the scrolling", async ({ page }) => {

@@ -99,6 +99,11 @@ export class ReaderPosition {
     return this.#scroller.offsetOf(this.#options.list);
   }
 
+  /** How far the top edge of the visible area is below the top of the list. */
+  get edge(): number {
+    return this.#scroller.offset - this.scrollMargin;
+  }
+
   /** The options with which virtual-core reads and writes the scroll offset. */
   get scrolling(): Pick<ListOptions, "scrollToFn" | "observeElementOffset"> {
     const { scrollToFn, observeElementOffset } = this.#scroller.options;
@@ -234,7 +239,7 @@ export class ReaderPosition {
     this.#settledAt = this.#scroller.offset;
     this.#record();
     place.lastAtEdge = this.#isAtEdge(virtualizer);
-    this.#settleReveal(rows);
+    this.#settleReveal(virtualizer, rows);
   }
 
   /** Whether the list's first row, or its last when held at its end, is at its edge. */
@@ -307,13 +312,19 @@ export class ReaderPosition {
     if (start !== undefined) virtualizer.scrollToOffset(start + offset);
   }
 
-  #settleReveal(rows: Map<string, HTMLElement>): void {
+  #settleReveal(virtualizer: ListVirtualizer, rows: Map<string, HTMLElement>): void {
     const reveal = this.#reveal;
     if (!reveal) return;
     const { isPlaceholder, isConfirmed } = this.#options;
     const row = rows.get(reveal.key);
     if (row && !isPlaceholder(row) && isConfirmed(reveal.key)) {
       this.#reveal = null;
+      // virtual-core would go on for some frames, and undo what scrolls ahead of it in one.
+      // Not before it knows where the scroller is, or a correction would undo our own scroll.
+      if (Math.abs((virtualizer.scrollOffset ?? 0) - this.#scroller.offset) > 1) {
+        this.#reportOffset();
+      }
+      virtualizer.cancelScroll();
       reveal.settle(row);
     } else {
       this.settleHopeless();
