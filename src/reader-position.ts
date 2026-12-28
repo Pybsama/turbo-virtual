@@ -243,6 +243,13 @@ export class ReaderPosition {
     }
   }
 
+  /** A row can scroll as it connects, before its height corrects the scroll offset. */
+  beforeMeasure(): void {
+    // While restoring a place, mounting rows can clamp the offset or move focus.
+    // Neither means the reader has given up that place.
+    if (!this.#place.pending && this.#hasMoved()) this.catchUp();
+  }
+
   /** Scrolls to where the reader should be after a render, and records the place. */
   afterRender(virtualizer: ListVirtualizer, rows: ReadonlyMap<string, HTMLElement>): void {
     const place = this.#place;
