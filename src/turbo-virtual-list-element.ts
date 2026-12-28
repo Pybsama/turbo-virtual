@@ -78,8 +78,10 @@ export class TurboVirtualListElement extends HTMLElement {
   #hasWarnedOfInline = false;
   #hasWarnedOfReplacedList = false;
   #hasWarnedOfMargins = false;
-  /** Whether rows have been looked at for margins since the element started. */
+  /** Whether enough rows have been looked at for margins since the element started. */
   #hasCheckedMargins = false;
+  /** The rows looked at so far. */
+  #checkedForMargins = new WeakSet<Element>();
   /** Whether Turbo has begun to morph the element since the last update. */
   #isMorphed = false;
 
@@ -258,6 +260,7 @@ export class TurboVirtualListElement extends HTMLElement {
 
     this.#src = this.getAttribute("src");
     this.#hasCheckedMargins = false;
+    this.#checkedForMargins = new WeakSet();
     this.#list = list;
     this.#scroller = scroller;
     this.#renderer = renderer;
@@ -388,15 +391,17 @@ export class TurboVirtualListElement extends HTMLElement {
   /**
    * A row's margin is in neither its measured height nor the padding that stands in for
    * the rows left out, so each row with one moves the others from where they are taken to
-   * be. Looks once, at the first rows with content.
+   * be. Looks at each row with content once, until a render has had two of them: a rule
+   * such as `li + li` gives the first row no margin.
    */
   #warnOfMargins(rows: ReadonlyMap<string, HTMLElement>): void {
     if (this.#hasCheckedMargins || this.#hasWarnedOfMargins) return;
     const real = [...rows.values()].filter((row) => !this.#renderer.isPlaceholder(row));
-    if (real.length === 0) return;
-    this.#hasCheckedMargins = true;
+    this.#hasCheckedMargins = real.length >= 2;
     const px = (length: string) => Number.parseFloat(length) || 0;
     const hasMargin = real.some((row) => {
+      if (this.#checkedForMargins.has(row)) return false;
+      this.#checkedForMargins.add(row);
       const { marginTop, marginBottom } = getComputedStyle(row);
       // An inline margin at the top is ours, for the rows left out above a pinned one.
       return px(marginBottom) !== 0 || (row.style.marginTop === "" && px(marginTop) !== 0);
