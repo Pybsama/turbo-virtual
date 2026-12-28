@@ -560,7 +560,7 @@ export class TurboVirtualListElement extends HTMLElement {
    * virtual-core works the range out again by identity.
    */
   #rangeExtractor(): (range: Range) => number[] {
-    const pinned = [...this.#pins.keys]
+    const pinned = [...this.#pins.staysMounted]
       .map((key) => this.#keys.indexOf(key))
       .filter((index) => index !== -1);
     return (range) =>
@@ -641,7 +641,7 @@ export class TurboVirtualListElement extends HTMLElement {
       virtualizer.getTotalSize(),
       virtualizer.options.scrollMargin,
       (key) => this.#pages.get(key),
-      (key) => this.#pins.keys.has(key),
+      (key) => this.#pins.staysAsIs(key),
     );
     this.#pages.evicted(removed);
     this.#warnOfMargins(rows);

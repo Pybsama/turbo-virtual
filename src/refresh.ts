@@ -83,7 +83,7 @@ export class Refresh {
     const focusKey = focus && keys.survivor(focus.key, previous);
     this.#focus = focus && focusKey !== null ? { key: focusKey, record: focus.record } : null;
     // Moving a row can blur it, and once unpinned it would be updated.
-    if (focusKey !== null && pins.keys.has(focusKey)) pins.hold(focusKey);
+    if (focusKey !== null && pins.staysAsIs(focusKey)) pins.hold(focusKey);
   }
 
   /** Call after a render, with the mounted rows. */

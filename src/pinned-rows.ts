@@ -1,7 +1,7 @@
 import { rowOf } from "./focus.ts";
 import { keyOf } from "./renderer.ts";
 
-/** The rows of a list that have to stay mounted. */
+/** The rows of a list that have to stay mounted, and those that have to stay as they are. */
 export class PinnedRows {
   selector: string;
   readonly #list: HTMLElement;
@@ -13,9 +13,14 @@ export class PinnedRows {
     this.selector = selector;
   }
 
-  /** As of the last {@link PinnedRows.update}. */
-  get keys(): ReadonlySet<string> {
+  /** The rows the window has to keep in the DOM, as of the last {@link PinnedRows.update}. */
+  get staysMounted(): ReadonlySet<string> {
     return this.#keys;
+  }
+
+  /** Whether a row's content must be left alone. So far, for every row that stays mounted. */
+  staysAsIs(key: string): boolean {
+    return this.#keys.has(key);
   }
 
   /** The row given to {@link PinnedRows.hold}, while that counts. */
