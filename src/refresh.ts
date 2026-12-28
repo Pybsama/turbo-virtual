@@ -28,7 +28,7 @@ export class Refresh {
   readonly #options: RefreshOptions;
   /** How the reader had it before anything changed. Null when no refresh is under way. */
   #before: { place: Place | null; focus: PendingFocus | null } | null = null;
-  #rows: string[] = [];
+  #rows: readonly string[] = [];
   /** Outlives the refresh when its row has yet to load. */
   #focus: PendingFocus | null = null;
 
@@ -58,7 +58,7 @@ export class Refresh {
   }
 
   /** Takes the HTML of the rows the server sent along. */
-  receive(rows: string[]): void {
+  receive(rows: readonly string[]): void {
     this.#rows = rows;
   }
 
@@ -81,16 +81,16 @@ export class Refresh {
     this.abandon();
 
     const placeKey = place && keys.survivor(place.key, previous);
-    position.restore(placeKey === null ? null : { key: placeKey, offset: place!.offset });
+    position.restore(place && placeKey !== null ? { key: placeKey, offset: place.offset } : null);
 
     const focusKey = focus && keys.survivor(focus.key, previous);
-    this.#focus = focusKey === null ? null : { key: focusKey, record: focus!.record };
+    this.#focus = focus && focusKey !== null ? { key: focusKey, record: focus.record } : null;
     // Moving a row can blur it, and once unpinned it would be updated.
     if (focusKey !== null && pins.keys.has(focusKey)) pins.hold(focusKey);
   }
 
   /** Call after a render, with the mounted rows. */
-  afterRender(rows: Map<string, HTMLElement>): void {
+  afterRender(rows: ReadonlyMap<string, HTMLElement>): void {
     if (!this.#focus) return;
     const { pages, pins, isPlaceholder, onChange } = this.#options;
     const { key, record } = this.#focus;

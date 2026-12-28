@@ -100,10 +100,11 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#render();
   }
 
-  /** The reader's place as last recorded. */
+  /** The reader's place as last recorded. A copy: the element goes on using its own. */
   get place(): Place | null {
     // An element that never started has none.
-    return this.#position?.last ?? null;
+    const last = this.#position?.last;
+    return last ? { ...last } : null;
   }
 
   /** The keys of all rows in list order, mounted or not. A copy, for tests and debugging. */
@@ -364,7 +365,8 @@ export class TurboVirtualListElement extends HTMLElement {
     // A reader who has not come to the list yet, or has just begun it, is not moved.
     this.#returnsToStart ||= !this.#position.isAtEdge;
     this.#renderer.clear();
-    this.#list.replaceChildren(...this.#refresh.rows.map((html) => parseRow(html)!));
+    // Without what holds no element, which `Refresh.apply` leaves out as well.
+    this.#list.replaceChildren(...this.#refresh.rows.flatMap((html) => parseRow(html) ?? []));
     this.#src = null;
   }
 
@@ -474,7 +476,7 @@ export class TurboVirtualListElement extends HTMLElement {
     try {
       return read();
     } catch (error) {
-      console.error("turbo-virtual-list:", (error as Error).message, this);
+      console.error("turbo-virtual-list:", error instanceof Error ? error.message : error, this);
       return null;
     }
   }
@@ -622,7 +624,7 @@ export class TurboVirtualListElement extends HTMLElement {
     }
   }
 
-  #renderWindow(virtualizer: ListVirtualizer): Map<string, HTMLElement> {
+  #renderWindow(virtualizer: ListVirtualizer): ReadonlyMap<string, HTMLElement> {
     this.#position.beforeRender(virtualizer);
     // Before a row can be evicted.
     if (this.#pins.update()) {

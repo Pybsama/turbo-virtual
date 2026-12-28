@@ -593,6 +593,18 @@ for (const [attribute, how] of lostControls) {
   });
 }
 
+test("writing to the place that the element answers does not move the reader", async ({ page }) => {
+  const fixture = await openList(page);
+  await goTo(page, "row-264", 30);
+  await fixture.list.evaluate((host: TurboVirtualListElement) => {
+    host.place!.offset = 60;
+    // A refresh, before a render or a scroll records the place again.
+    host.setAttribute("keys", host.getAttribute("keys")!);
+  });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await expectPlace(page, "row-264", 30);
+});
+
 test("a list at its start stays there when rows are added", async ({ page }) => {
   const fixture = await openList(page, { kind: "feed" });
   await fixture.admin("prepend");
