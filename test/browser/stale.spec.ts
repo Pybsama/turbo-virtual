@@ -317,6 +317,7 @@ const activityListeners = (page: Page) => page.evaluate(() => window.activityLis
 test("Turbo is not followed until a list is to refresh itself", async ({ page }) => {
   await page.addInitScript(() => {
     window.activityListeners = 0;
+    // oxlint-disable-next-line typescript/unbound-method -- called on the document below
     const add = document.addEventListener;
     document.addEventListener = function (this: Document, ...args: Parameters<typeof add>) {
       // Turbo dispatches this one and does not listen for it.
@@ -850,7 +851,7 @@ const breakOffNext = (page: Page, path: string) =>
 
 const brokenOff: Record<
   string,
-  { mode: "page" | "frame"; path: string; start(page: Page): Promise<void> }
+  { mode: "page" | "frame"; path: string; start: (page: Page) => Promise<void> }
 > = {
   "a form": {
     mode: "page",

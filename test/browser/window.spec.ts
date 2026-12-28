@@ -320,6 +320,7 @@ test("a render measures each row once", async ({ page }) => {
   const { list, row } = await openList(page);
   await expect(row("row-1")).toHaveAttribute("data-index", "0");
   const measured = await list.evaluate((host: TurboVirtualListElement) => {
+    // oxlint-disable-next-line typescript/unbound-method -- called on each element below
     const { get } = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight")!;
     const reads = new Map<Element, number>();
     Object.defineProperty(HTMLElement.prototype, "offsetHeight", {

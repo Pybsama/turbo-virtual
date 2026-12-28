@@ -39,17 +39,17 @@ export interface ListOptions {
 export interface Fixture {
   /** The `turbo-virtual-list` element. */
   list: Locator;
-  row(key: string): Locator;
+  row: (key: string) => Locator;
   /** Operates on the fixture's kind; pass `kind` to reach the other list of a twin page. */
-  admin(op: string, params?: Record<string, string | number>): Promise<AdminReply>;
+  admin: (op: string, params?: Record<string, string | number>) => Promise<AdminReply>;
   /** Default `how`: `frame.reload()` when the list is in a frame, else `Turbo.session.refresh`. */
-  refresh(times?: number, how?: "frame" | "page"): Promise<void>;
+  refresh: (times?: number, how?: "frame" | "page") => Promise<void>;
   /** `Turbo.renderStreamMessage`; used here only to morph-replace the host. */
-  stream(action: string, target: string, html?: string, attributes?: string): Promise<void>;
+  stream: (action: string, target: string, html?: string, attributes?: string) => Promise<void>;
   /** Polls until the server has built `n` `/rows` responses from its current state. */
-  heldRequests(n: number): Promise<void>;
+  heldRequests: (n: number) => Promise<void>;
   /** The host's keys equal the server's order. */
-  expectKeysMatchServer(): Promise<void>;
+  expectKeysMatchServer: () => Promise<void>;
 }
 
 export async function openList(page: Page, options: ListOptions = {}): Promise<Fixture> {

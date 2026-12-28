@@ -113,7 +113,7 @@ describe("mailbox", () => {
   test("the content is seeded, with one to four lines of body", () => {
     expect(all(mailbox())).toEqual(all(mailbox()));
     const lines = new Set(all(mailbox()).map(({ body }) => body.split("\n").length));
-    expect([...lines].toSorted()).toEqual([1, 2, 3, 4]);
+    expect([...lines].toSorted((a, b) => a - b)).toEqual([1, 2, 3, 4]);
   });
 
   test("the lists of the pages", () => {

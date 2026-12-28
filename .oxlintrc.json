@@ -3,5 +3,13 @@
   "categories": {
     "correctness": "error"
   },
+  "options": {
+    "typeAware": true
+  },
+  "rules": {
+    "typescript/no-floating-promises": "error",
+    "typescript/await-thenable": "error",
+    "typescript/no-base-to-string": "error"
+  },
   "ignorePatterns": ["dist/**"]
 }

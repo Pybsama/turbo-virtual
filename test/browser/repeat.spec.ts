@@ -13,7 +13,7 @@ declare global {
 const CYCLES = 50;
 
 /** Moves by index, `[from, to]`. None takes away row-264 or row-265, which the test looks at. */
-const MOVES: { name: string; move(n: number): [from: number, to: number] }[] = [
+const MOVES: { name: string; move: (n: number) => [from: number, to: number] }[] = [
   { name: "above the reader", move: (n: number) => [10 + n, 200 - n] },
   { name: "from below to just above", move: (n: number) => [1500 + n, 258] },
   { name: "below the reader", move: (n: number) => [1200 - n, 300 + n] },

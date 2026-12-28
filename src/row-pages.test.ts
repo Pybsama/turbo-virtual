@@ -37,7 +37,7 @@ function setup() {
 }
 
 const page = (keys: string, version: string | null = "1"): Page => ({
-  rows: [...keys].map((key) => ({ key, html: `<li id="${key}"></li>` })),
+  rows: keys.split("").map((key) => ({ key, html: `<li id="${key}"></li>` })),
   version,
 });
 

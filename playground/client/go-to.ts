@@ -15,7 +15,9 @@ document.addEventListener("submit", async (event) => {
   const status = document.getElementById("go-to-status")!;
   status.textContent = "";
   const list = document.querySelector<TurboVirtualListElement>("#list")!;
-  const key = String(data.get("key")).trim();
+  // A text field: never a file.
+  const entry = data.get("key");
+  const key = typeof entry === "string" ? entry.trim() : "";
   const row = await list.reveal(key, { align: data.get("align") as RevealAlign, focus: true });
   if (row || press !== latest) return;
   // Null also when the reader scrolled or pressed a key meanwhile, or a page failed.

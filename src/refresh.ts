@@ -11,9 +11,9 @@ export interface RefreshOptions {
   pages: RowPages;
   pins: PinnedRows;
   position: ReaderPosition;
-  isPlaceholder(row: Element): boolean;
+  isPlaceholder: (row: Element) => boolean;
   /** Called when the list has to be rendered again. */
-  onChange(): void;
+  onChange: () => void;
 }
 
 /** Focus to bring back, and the row to bring it to. */
