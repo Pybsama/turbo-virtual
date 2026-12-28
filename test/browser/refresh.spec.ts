@@ -17,7 +17,7 @@ import {
 
 declare global {
   interface Window {
-    /** Rows that were mounted before the refresh. */
+    /** Elements that were in the DOM before the refresh: rows, or the list. */
     tagged: Element[];
     /** Ids of the elements Turbo has morphed. */
     morphed: string[];
@@ -597,18 +597,114 @@ for (const mode of ["frame", "page"] as const) {
   });
 }
 
-test("a list element that a morph replaces is taken up", async ({ page }) => {
-  const { list, row, stream } = await openList(page);
-  const html = await page.evaluate(async () => {
-    const source = await (await fetch(location.href)).text();
-    const next = new DOMParser().parseFromString(source, "text/html").querySelector("#list")!;
-    // Turbo does not morph one tag into another.
-    return next.outerHTML.replace("<ul ", "<ol ").replace("</ul>", "</ol>");
+const OURS = "turbo-virtual-list: ";
+
+/** The element's warnings that reach the console from now on. */
+function consoleWarnings(page: Page): string[] {
+  const warnings: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "warning" && message.text().startsWith(OURS)) {
+      warnings.push(message.text());
+    }
   });
-  await stream("replace", "list", html, 'method="morph"');
-  await expect(list.locator("> ol")).toBeAttached();
-  await expect(list.locator("> ul")).not.toBeAttached();
-  await goTo(page, "row-900", 10);
-  await expect(row("row-900").locator(".t")).toHaveText("cards row-900 rev 0");
-  await expect(row("row-1")).not.toBeAttached();
+  return warnings;
+}
+
+/** Waits until every warning made so far has arrived, and answers them. */
+async function settled(page: Page, warnings: string[]): Promise<string[]> {
+  await page.evaluate((mark) => console.warn(mark), `${OURS}settled`);
+  await expect.poll(() => warnings.at(-1)).toBe(`${OURS}settled`);
+  return warnings.splice(0).slice(0, -1);
+}
+
+/** Has the server move a row near `key` to the other list, with the reader at `key`, and refreshes. */
+async function moveRowAway(page: Page, fixture: Fixture, markup: Markup, key: string) {
+  const moved = `row-${Number(key.replace("row-", "")) + 3}`;
+  await goTo(page, key);
+  await fixture.admin("remove", { id: moved });
+  markup.moved = moved;
+  await fixture.refresh();
+  await expect(page.locator(`#other > [id="${moved}"]`)).toBeAttached();
+  await fixture.expectKeysMatchServer();
+}
+
+const isListKept = (page: Page) =>
+  page.evaluate(() => window.tagged.every((element) => element.isConnected));
+
+const tagList = (page: Page) =>
+  page.evaluate(() => {
+    window.tagged = [document.querySelector("[data-turbo-virtual-list]")!];
+  });
+
+test("a list element with an id keeps the place when a row moves to another list", async ({
+  page,
+}) => {
+  const warnings = consoleWarnings(page);
+  const markup: Markup = {};
+  await serveMarkup(page, markup);
+  const fixture = await openList(page, { mode: "frame" });
+  await tagList(page);
+  await moveRowAway(page, fixture, markup, "row-264");
+  await expectPlace(page, "row-264", 0);
+  expect(await isListKept(page)).toBe(true);
+  expect(await settled(page, warnings)).toEqual([]);
 });
+
+test("a list element without an id that a morph replaces warns once", async ({ page }) => {
+  const warnings = consoleWarnings(page);
+  const markup: Markup = { listId: false };
+  await serveMarkup(page, markup);
+  const fixture = await openList(page, { mode: "frame" });
+  // Turbo pairs lists by the ids in them. The rows in the DOM and the server's first rows
+  // share none, and the row that moved is in the other list.
+  await tagList(page);
+  await moveRowAway(page, fixture, markup, "row-264");
+  expect(await isListKept(page)).toBe(false);
+  const [warning, ...others] = await settled(page, warnings);
+  expect(warning).toContain("a stable id");
+  expect(others).toEqual([]);
+
+  await tagList(page);
+  await moveRowAway(page, fixture, markup, "row-564");
+  expect(await isListKept(page)).toBe(false);
+  expect(await settled(page, warnings)).toEqual([]);
+});
+
+test("a list element without an id that a script replaces does not warn", async ({ page }) => {
+  const warnings = consoleWarnings(page);
+  await serveMarkup(page, { listId: false });
+  const { list, row } = await openList(page);
+  await list.evaluate((host) => {
+    const old = host.querySelector("[data-turbo-virtual-list]")!;
+    old.replaceWith(old.cloneNode(true));
+    // The same keys, but a change that the element acts on.
+    host.setAttribute("keys", `${host.getAttribute("keys")} `);
+  });
+  await goTo(page, "row-900", 10);
+  await expect(row("row-1")).not.toBeAttached();
+  expect(await settled(page, warnings)).toEqual([]);
+});
+
+for (const listId of [true, false]) {
+  test(`a list element that a morph replaces for another tag is taken up, ${listId ? "with" : "without"} an id`, async ({
+    page,
+  }) => {
+    const warnings = consoleWarnings(page);
+    await serveMarkup(page, { listId });
+    const { list, row, stream } = await openList(page);
+    const html = await page.evaluate(async () => {
+      const source = await (await fetch(location.href)).text();
+      const next = new DOMParser().parseFromString(source, "text/html").querySelector("#list")!;
+      // Turbo does not morph one tag into another.
+      return next.outerHTML.replace("<ul ", "<ol ").replace("</ul>", "</ol>");
+    });
+    await stream("replace", "list", html, 'method="morph"');
+    await expect(list.locator("> ol")).toBeAttached();
+    await expect(list.locator("> ul")).not.toBeAttached();
+    await goTo(page, "row-900", 10);
+    await expect(row("row-900").locator(".t")).toHaveText("cards row-900 rev 0");
+    await expect(row("row-1")).not.toBeAttached();
+    // An id would not have kept this list.
+    expect(await settled(page, warnings)).toEqual([]);
+  });
+}

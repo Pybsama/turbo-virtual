@@ -64,7 +64,7 @@ The package does not import Turbo. It uses `window.Turbo`, which Turbo sets itse
   estimate="88"
 >
   <p>3 items</p>
-  <ul role="list" data-turbo-virtual-list>
+  <ul id="inbox_rows" role="list" data-turbo-virtual-list>
     <li id="card_12">First card</li>
     <li id="card_7">Second card</li>
   </ul>
@@ -89,6 +89,7 @@ turbo-virtual-list > ul {
 ```
 
 - The child with `data-turbo-virtual-list` is the list, and its children are the rows. Any tags except tables work where rows are direct children of the list: `ul > li`, `ol > li`, `div > article`.
+- Give the list an `id` that stays the same when Turbo morphs the page or the frame; see [Refreshes](#refreshes).
 - A row's key is its `id`. An HTML `id` cannot contain whitespace, so every valid `id` can stand in `keys`.
 - Render the first page of rows inline, or the last page with `anchor="end"`, so that the reader sees rows at once. Rows that are not inline are fetched from `src`.
 - The template is optional. Its first element stands in for a row that is still loading; the element sets its height. Without a template, an empty element with the rows' tag is used.
@@ -198,6 +199,8 @@ The reader's place is kept when Turbo morphs. For page refreshes, add this to th
 For a list in a frame, add `refresh="morph"` to the `turbo-frame`.
 
 Focus is kept too. When a refresh removes the row that has focus, focus goes to the next row that is still in the list, or else to the one before: to that row, or to the first focusable element in it when the row is not focusable itself.
+
+A list that Turbo morphs needs a stable `id` on the list element, the child with `data-turbo-virtual-list`. Turbo pairs elements by their ids. Without one it can replace the list element instead of morphing it, for example when a row has moved to another list on the page. The element then starts over with the new list, the reader's place is lost, and the element says so once on the console.
 
 The list element, the child with `data-turbo-virtual-list`, takes over the attributes that the server sends, such as `class`. Attributes that only a script has added to it are removed, as in any morph, but without a `turbo:before-morph-attribute` event to prevent that.
 
