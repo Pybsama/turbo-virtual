@@ -8,6 +8,8 @@ declare global {
   interface Window {
     // The published types leave `refresh` out.
     Turbo: TurboGlobal & { session: { refresh(url: string): void } };
+    /** How many times an element in the row of {@link handFocusBack} got focus. */
+    handedBack: number;
   }
 }
 
@@ -196,6 +198,26 @@ export async function serveMarkup(page: Page, markup: Markup): Promise<void> {
       await route.fulfill({ response, body });
     },
   );
+}
+
+/**
+ * Has the row `key` give focus back to what had it, whenever the row or an element in it
+ * gets focus: as a focus trap does, or a field that is not to be left yet.
+ */
+export async function handFocusBack(page: Page, key: string): Promise<void> {
+  await page.evaluate((key) => {
+    window.handedBack = 0;
+    document.addEventListener(
+      "focus",
+      ({ target, relatedTarget }) => {
+        if (!(target instanceof HTMLElement) || target.closest("[data-index]")?.id !== key) return;
+        window.handedBack++;
+        if (relatedTarget instanceof HTMLElement) relatedTarget.focus();
+        else target.blur();
+      },
+      { capture: true },
+    );
+  }, key);
 }
 
 interface MountedRow {

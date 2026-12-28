@@ -3,6 +3,7 @@ import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-eleme
 import {
   expectPlace,
   goTo,
+  handFocusBack,
   openList,
   place,
   serveMarkup,
@@ -107,6 +108,18 @@ test("reveal with focus leaves focus where the row passes it on", async ({ page 
   });
   await reveal(page, "row-900", { focus: true });
   await expect(row("row-900").locator("button")).toBeFocused();
+});
+
+test("reveal with focus leaves focus where the row hands it back", async ({ page }) => {
+  await openList(page);
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML("beforeend", '<button id="outside">Outside</button>');
+  });
+  await page.locator("#outside").focus();
+  await handFocusBack(page, "row-900");
+  await reveal(page, "row-900", { focus: true });
+  await expect(page.locator("#outside")).toBeFocused();
+  expect(await page.evaluate(() => window.handedBack)).toBe(1);
 });
 
 for (const align of ["center", "end"] as const) {

@@ -49,15 +49,33 @@ export function focusRow(row: HTMLElement): void {
 /**
  * Focuses the first of `targets` that takes focus. Trying is the only test that knows of
  * everything that keeps an element from it: `disabled`, `inert`, `display: none`, a
- * hidden input. Stops as soon as focus has moved, also when a listener has passed it on.
+ * hidden input.
  */
 function focusFirst(targets: readonly HTMLElement[]): void {
   for (const target of targets) {
-    const before = document.activeElement;
-    if (before === target) return;
-    target.focus({ preventScroll: true });
-    if (document.activeElement !== before) return;
+    if (document.activeElement === target || takesFocus(target)) return;
   }
+}
+
+/**
+ * Tries to focus `target`, and answers whether it got focus, also when a listener has
+ * passed focus on since, or given it back to what had it.
+ */
+function takesFocus(target: HTMLElement): boolean {
+  const before = document.activeElement;
+  let focused = false;
+  const note = () => {
+    focused = true;
+  };
+  target.addEventListener("focus", note);
+  try {
+    target.focus({ preventScroll: true });
+  } finally {
+    target.removeEventListener("focus", note);
+  }
+  // A document that has no focus itself moves it without an event. A listener cannot
+  // have given it back then.
+  return focused || document.activeElement !== before;
 }
 
 /** Keys of the rows of `list` that match `selector`. */

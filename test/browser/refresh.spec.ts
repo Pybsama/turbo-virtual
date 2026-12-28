@@ -4,6 +4,7 @@ import {
   expectPlace,
   type Fixture,
   goTo,
+  handFocusBack,
   type ListOptions,
   type Markup,
   mountedKeys,
@@ -482,6 +483,19 @@ test.fixme("a neighbor that gets focus is still updated by the refresh", async (
   await admin("release");
   await expect(row("row-266")).toBeFocused();
   await expect(row("row-266").locator(".t")).toHaveText("cards row-266 rev 1");
+});
+
+test("focus that a neighbor hands back is not given to a control in it", async ({ page }) => {
+  const { admin, refresh, row } = await openList(page, { mode: "frame" });
+  await goTo(page, "row-264");
+  await row("row-265").focus();
+  await handFocusBack(page, "row-266");
+  await admin("remove", { id: "row-265" });
+  await refresh();
+  await expect.poll(() => page.evaluate(() => window.handedBack)).toBe(1);
+  await expect(row("row-265")).not.toBeAttached();
+  expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("BODY");
+  expect(await page.evaluate(() => window.handedBack)).toBe(1);
 });
 
 test("focus stays in a row when its row moves to another list", async ({ page, browserName }) => {
