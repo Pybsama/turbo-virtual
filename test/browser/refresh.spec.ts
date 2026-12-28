@@ -689,12 +689,46 @@ test("a list element without an id that a morph replaces warns once", async ({ p
   await moveRowAway(page, fixture, markup, "row-264");
   expect(await isListKept(page)).toBe(false);
   const [warning, ...others] = await settled(page, warnings);
-  expect(warning).toContain("a stable id");
+  expect(warning).toContain("an id that stays the same");
   expect(others).toEqual([]);
 
   await tagList(page);
   await moveRowAway(page, fixture, markup, "row-564");
   expect(await isListKept(page)).toBe(false);
+  expect(await settled(page, warnings)).toEqual([]);
+});
+
+const unstableIds: Record<string, string | false> = { changes: "rows-2", "is gone": false };
+for (const [name, next] of Object.entries(unstableIds)) {
+  test(`a list element whose id ${name} when a morph replaces it warns`, async ({ page }) => {
+    const warnings = consoleWarnings(page);
+    const markup: Markup = {};
+    await serveMarkup(page, markup);
+    const { refresh } = await openList(page, { mode: "frame" });
+    await goTo(page, "row-264");
+    await tagList(page);
+    markup.listId = next;
+    await refresh();
+    expect(await isListKept(page)).toBe(false);
+    const [warning, ...others] = await settled(page, warnings);
+    expect(warning).toContain("an id that stays the same");
+    expect(others).toEqual([]);
+  });
+}
+
+test("a list element without an id that a morph replaces along with src does not warn", async ({
+  page,
+}) => {
+  const warnings = consoleWarnings(page);
+  const markup: Markup = { listId: false };
+  await serveMarkup(page, markup);
+  const fixture = await openList(page, { mode: "frame" });
+  await tagList(page);
+  // Another src is another list, which opens afresh in any case.
+  markup.srcParameter = "other";
+  await moveRowAway(page, fixture, markup, "row-264");
+  expect(await isListKept(page)).toBe(false);
+  await expect(fixture.list).toHaveAttribute("src", /other=1/);
   expect(await settled(page, warnings)).toEqual([]);
 });
 

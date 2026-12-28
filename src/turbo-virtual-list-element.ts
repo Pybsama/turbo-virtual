@@ -214,12 +214,14 @@ export class TurboVirtualListElement extends HTMLElement {
       // A morph can replace the list itself: for one with another tag, or when Turbo does
       // not take the two for the same element.
       const replaced = this.#running && this.#list.parentElement !== this;
-      const restart = !this.#running || replaced || this.getAttribute("src") !== this.#src;
+      const isSameList = this.getAttribute("src") === this.#src;
+      const restart = !this.#running || replaced || !isSameList;
       const isMorphed = this.#isMorphed;
       this.#isMorphed = false;
       this.#updateQueued = false;
       if (!this.#connected) return;
-      if (replaced && isMorphed) this.#warnOfReplacedList();
+      // Another `src` is another list, which opens afresh in any case.
+      if (replaced && isMorphed && isSameList) this.#warnOfReplacedList();
       if (restart) {
         this.#stop();
         this.#start();
@@ -412,15 +414,18 @@ export class TurboVirtualListElement extends HTMLElement {
   /**
    * Turbo pairs the old list with the new one by their ids, or by ids of rows that both
    * have. Without either it puts the new list in, the element starts over, and the reader's
-   * place is lost. Not for a list with another tag, which no id would keep.
+   * place is lost. So it is for a list without an id, and for one whose id is another, or
+   * gone, in the new markup. Not for a list with another tag, which no id would keep.
    */
   #warnOfReplacedList(): void {
-    if (this.#hasWarnedOfReplacedList || this.#list.id !== "") return;
-    if (this.#findList()?.localName !== this.#list.localName) return;
+    const next = this.#findList();
+    if (this.#hasWarnedOfReplacedList || next?.localName !== this.#list.localName) return;
+    if (this.#list.id !== "" && next.id === this.#list.id) return;
     this.#hasWarnedOfReplacedList = true;
     console.warn(
       "turbo-virtual-list: a morph replaced the list element, and the reader's place is lost; " +
-        "give the element with data-turbo-virtual-list a stable id, so that Turbo morphs it",
+        "give the element with data-turbo-virtual-list an id that stays the same, " +
+        "so that Turbo morphs it",
       this,
     );
   }

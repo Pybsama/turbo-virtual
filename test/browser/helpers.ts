@@ -169,8 +169,10 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
 
 /** How {@link serveMarkup} changes what the fixture serves. Change it to change later responses. */
 export interface Markup {
-  /** Whether the list element has an id. Default true. */
-  listId?: boolean;
+  /** Whether the list element has an id, or the id that it has instead of `rows`. Default true. */
+  listId?: boolean | string;
+  /** A parameter to add to the `src` of the list, which makes it another list. */
+  srcParameter?: string;
   /** Whether rows can take focus, and not only the input and the button in each. Default true. */
   focusableRows?: boolean;
   /** Id of a row that the server has in a second list, `#other`, which comes after the first. */
@@ -185,6 +187,10 @@ export async function serveMarkup(page: Page, markup: Markup): Promise<void> {
       const response = await route.fetch();
       let body = await response.text();
       if (markup.listId === false) body = body.replace(' id="rows"', "");
+      if (typeof markup.listId === "string") body = body.replace('"rows"', `"${markup.listId}"`);
+      if (markup.srcParameter) {
+        body = body.replace('src="/rows?', `src="/rows?${markup.srcParameter}=1&amp;`);
+      }
       if (markup.focusableRows === false) body = body.replaceAll(' tabindex="0"', "");
       const key = markup.moved;
       const row = key
