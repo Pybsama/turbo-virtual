@@ -72,12 +72,8 @@ export class Refresh {
   apply(keys: KeyList, previous: KeyList, version: string): void {
     const { pages, pins, position } = this.#options;
     const { place = null, focus = null } = this.#before ?? {};
-    pages.replaceKeys(keys, version);
-    pages.markStale();
-    pages.add(this.#rows.map((html) => ({ key: parseRow(html)?.id ?? "", html })));
-    // The response can be from before the change that made the list stale, and its rows fit
-    // its keys then too. So those in view are requested, as only a later page can tell.
-    if (pages.isStale) pages.markStale();
+    const rows = this.#rows.map((html) => ({ key: parseRow(html)?.id ?? "", html }));
+    pages.refreshed(keys, version, rows);
     this.abandon();
 
     const placeKey = place && keys.survivor(place.key, previous);

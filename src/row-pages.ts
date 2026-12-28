@@ -101,8 +101,31 @@ export class RowPages {
     return this.#cache.get(key);
   }
 
-  /** Stores rows the server sent outside a page. */
-  add(rows: Iterable<PageRow>): void {
+  /**
+   * Takes the rows that the list has in its markup when it starts. From a page seen before
+   * they can be older than the server's: they are shown, and requested when wanted.
+   */
+  opened(rows: Iterable<PageRow>, isSeenBefore: boolean): void {
+    this.#add(rows);
+    if (isSeenBefore) this.#markStale();
+  }
+
+  /**
+   * Takes over a refresh: the new keys, their version, and the rows that the server sent
+   * along. Requests made for the old keys are given up.
+   */
+  refreshed(keys: KeyList, version: string, rows: Iterable<PageRow>): void {
+    this.#replaceKeys(keys, version);
+    // What is held is kept for display, and requested again when wanted.
+    this.#markStale();
+    this.#add(rows);
+    // The response can be from before the change that made the list stale, and its rows fit
+    // its keys then too. So those in view are requested, as only a later page can tell.
+    if (this.#isStale) this.#markStale();
+  }
+
+  /** Stores rows the server sent, in a page or outside one. */
+  #add(rows: Iterable<PageRow>): void {
     for (const { key, html } of rows) {
       if (!this.#keys.has(key)) continue;
       this.#cache.set(key, html);
@@ -131,7 +154,7 @@ export class RowPages {
   }
 
   /** Takes over a new order or membership, and gives up requests made for the old one. */
-  replaceKeys(keys: KeyList, version: string): void {
+  #replaceKeys(keys: KeyList, version: string): void {
     this.#isRefreshed = true;
     // One that brings the same again may not have helped, and then nor would another.
     if (version !== this.#version || !isSame(keys.keys, this.#keys.keys)) {
@@ -146,7 +169,7 @@ export class RowPages {
   }
 
   /** Keeps all HTML for display, but requests it again when wanted. */
-  markStale(): void {
+  #markStale(): void {
     this.#cache.markAllStale();
     this.reset();
   }
@@ -154,7 +177,7 @@ export class RowPages {
   /** Call when pages come from elsewhere: all are requested again, and tell anew whether the keys fit. */
   sourceChanged(): void {
     this.#isRefreshed = true;
-    this.markStale();
+    this.#markStale();
   }
 
   /** Requests failed pages again when they are wanted. */
@@ -196,7 +219,7 @@ export class RowPages {
     const expected = this.#keys.keys.slice(offset, offset + this.#pageSize);
     const reason = this.#mismatch(expected, page);
     // Of a page that does not fit, too: they are the server's rows, wherever they belong.
-    this.add(page.rows);
+    this.#add(page.rows);
     for (const key of expected) {
       if (!this.#cache.isFresh(key)) this.#missing.add(key);
     }

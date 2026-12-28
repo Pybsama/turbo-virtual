@@ -318,9 +318,9 @@ export class TurboVirtualListElement extends HTMLElement {
     });
     signal.addEventListener("abort", disconnectTurbo);
 
-    this.#pages.add([...list.children].map((row) => ({ key: row.id, html: row.outerHTML })));
+    const rows = [...list.children].map((row) => ({ key: row.id, html: row.outerHTML }));
     // A snapshot can be older than the server's rows.
-    if (isSeenBefore) this.#pages.markStale();
+    this.#pages.opened(rows, isSeenBefore);
 
     list.style.boxSizing = "border-box";
     this.#turnOffScrollAnchoring();
