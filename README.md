@@ -315,13 +315,14 @@ Result: not yet checked.
 
 ```sh
 pnpm install
+pnpm --dir playground install
 pnpm exec playwright install
 pnpm run check
 ```
 
-`pnpm run check` lints, checks formatting and types, builds, and runs the unit and browser tests. For one browser test file, run `pnpm run test:browser refresh.spec --project=chromium`.
+`pnpm run check` lints, checks formatting and types, builds, and runs the unit and browser tests. The linter reads types, those of the playground too, which is why its packages are installed. For one browser test file, run `pnpm run test:browser refresh.spec --project=chromium`.
 
-To try a change in a browser, use the [playground](playground/README.md): it runs the element from `src`, without a build. `pnpm run test:playground` checks its pages, in Chromium; run `pnpm --dir playground install` once before, and stop a playground that is running.
+To try a change in a browser, use the [playground](playground/README.md): it runs the element from `src`, without a build. `pnpm run test:playground` checks its pages, in Chromium; stop a playground that is running before.
 
 ### Updating `@tanstack/virtual-core`
 

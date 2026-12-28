@@ -10,20 +10,20 @@ export interface ReaderPositionOptions {
   scroller: Scroller;
   list: HTMLElement;
   /** Whether the list opens, and is held, at its end. */
-  opensAtEnd(): boolean;
+  opensAtEnd: () => boolean;
   /** The index of a row, or -1 when it is not in the list. */
-  indexOf(key: string): number;
-  isPlaceholder(row: Element): boolean;
+  indexOf: (key: string) => number;
+  isPlaceholder: (row: Element) => boolean;
   /** Whether any rows are on their way. */
-  isLoading(): boolean;
+  isLoading: () => boolean;
   /** Whether a row's content is held, and the order of the list is not known to be wrong. */
-  isConfirmed(key: string): boolean;
+  isConfirmed: (key: string) => boolean;
   /** Whether a row's content cannot be had, or confirmed. */
-  isUnavailable(key: string): boolean;
+  isUnavailable: (key: string) => boolean;
   /** Whether the order of the list is known to be wrong, so that no row can be confirmed. */
-  isRefuted(): boolean;
+  isRefuted: () => boolean;
   /** Whether a refresh is to come that may change that. */
-  isBeingRefreshed(): boolean;
+  isBeingRefreshed: () => boolean;
   /** Ends all listening. */
   signal: AbortSignal;
 }

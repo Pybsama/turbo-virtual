@@ -71,6 +71,7 @@ function focusFirst(targets: readonly HTMLElement[]): void {
  */
 function isLosingFocus(element: HTMLElement): boolean {
   // By the prototype, as in `takesFocus`: a form can have controls of these names.
+  // oxlint-disable-next-line typescript/unbound-method -- called on `element` below
   const { matches, closest, checkVisibility } = Element.prototype;
   if (matches.call(element, ":disabled") || closest.call(element, "[inert]")) return true;
   // Not in every browser that the element runs in. Without the option, `visibility: hidden`
@@ -92,7 +93,9 @@ function takesFocus(target: HTMLElement): boolean {
   // Not the methods as `target` has them: a form has its controls as properties, and one
   // named `focus` stands in the method's place. Other elements keep their own, as an
   // SVG element with a `tabindex` is no HTML element.
+  // oxlint-disable-next-line typescript/unbound-method -- called on `target` below
   const { addEventListener, removeEventListener } = EventTarget.prototype;
+  // oxlint-disable-next-line typescript/unbound-method -- called on `target` below
   const focus = target instanceof HTMLFormElement ? HTMLElement.prototype.focus : target.focus;
   addEventListener.call(target, "focus", note);
   try {

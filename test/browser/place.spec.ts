@@ -407,7 +407,9 @@ test("a reveal from a keydown listener resolves null at the next key", async ({ 
   await revealDuring(page, "keydown", ["row-900"]);
   await page.keyboard.press("End");
   await heldRequests(PAGES_AROUND_ROW_900);
-  expect(await page.evaluate(() => Promise.race([window.revealed, "pending"]))).toBe("pending");
+  expect(
+    await page.evaluate(() => Promise.race([window.revealed, Promise.resolve("pending")])),
+  ).toBe("pending");
   // A key that scrolls nothing, so that only the event can tell.
   await page.keyboard.press("Shift");
   expect(await revealedDuring(page)).toEqual([null]);
