@@ -262,6 +262,87 @@ test("a reveal in the same task as a scroll is not canceled by it", async ({ pag
   await expectPlace(page, "row-900", 0);
 });
 
+test("scrolling in an animation frame right after a reveal is not undone", async ({ page }) => {
+  const { list } = await openList(page);
+  await list.evaluate(async (host: TurboVirtualListElement) => {
+    const frame = () => new Promise(requestAnimationFrame);
+    let settled = false;
+    // Asks for each frame ahead of virtual-core, so it scrolls before that has its turn,
+    // and the event of the scroll comes only after both.
+    const scrolled = new Promise<void>((resolve) => {
+      const step = () => {
+        if (!settled) return void requestAnimationFrame(step);
+        host.scrollTop += 30;
+        resolve();
+      };
+      requestAnimationFrame(step);
+    });
+    await host.reveal("row-264");
+    settled = true;
+    await scrolled;
+    // As many as virtual-core goes on for, and some more.
+    for (let i = 0; i < 5; i++) await frame();
+  });
+  await expectPlace(page, "row-264", 30);
+});
+
+test("scrolling after a reveal that settles before its scroll event is not undone", async ({
+  page,
+}) => {
+  const { list } = await openList(page);
+  // As high as placeholders, but for two rows that mount once the reveal has scrolled.
+  await page.addStyleTag({
+    content: "#rows > li { height: 88px } #rows > :is(#row-264, #row-265) { height: 138px }",
+  });
+  const settledBeforeEvent = await list.evaluate(async (host: TurboVirtualListElement) => {
+    const frame = () => new Promise(requestAnimationFrame);
+    const server = host.source!;
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    // The page of rows 257 to 288, held back once it has arrived.
+    const arrived = new Promise<void>((resolve) => {
+      host.source = {
+        async load(request) {
+          const page = await server.load(request);
+          if (request.offset === 256) {
+            resolve();
+            await gate;
+          }
+          return page;
+        },
+      };
+    });
+    host.scrollTop = 270 * 88 + 40;
+    await arrived;
+    // Past the time after which virtual-core takes the scrolling to have ended.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    let settled = false;
+    let events = 0;
+    host.addEventListener("scroll", () => events++);
+    // Asks for each frame ahead of virtual-core, as in the test above.
+    const scrolled = new Promise<void>((resolve) => {
+      const step = () => {
+        if (!settled) return void requestAnimationFrame(step);
+        host.scrollTop += 30;
+        resolve();
+      };
+      requestAnimationFrame(step);
+    });
+    // Mounted above the view, as a placeholder.
+    const revealed = host.reveal("row-269");
+    open();
+    await revealed;
+    settled = true;
+    const before = events === 0;
+    await scrolled;
+    for (let i = 0; i < 5; i++) await frame();
+    return before;
+  });
+  expect(settledBeforeEvent).toBe(true);
+  await expectPlace(page, "row-269", 30);
+});
+
 for (const hidden of [false, true]) {
   const name = hidden ? "a reveal in a list hidden after" : "a reveal after";
   test(`${name} a little scrolling is not canceled by it`, async ({ page }) => {
@@ -534,6 +615,38 @@ for (const [name, more] of [
     await expectPlace(page, "row-233", 0);
   });
 }
+
+test("the first row in view stays when a row at the edge grows after a reveal", async ({
+  page,
+}) => {
+  await openAtFraction(page, "cards", 0.75);
+  // The rows from 275 to 280 then fill the view but for 0.375 px, so that the reveal goes to
+  // a fraction of a pixel. Most scrollers round it down, and virtual-core remembers it.
+  await page.addStyleTag({ content: "#rows > #row-277 { height: 99.625px }" });
+  await goTo(page, "row-280");
+  await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+  const { below, rounds } = await page
+    .locator("#list")
+    .evaluate(async (host: TurboVirtualListElement) => {
+      const frame = () => new Promise(requestAnimationFrame);
+      await host.reveal("row-280", { align: "end" });
+      // Its scroll event has come by then, but virtual-core still takes it to be scrolling.
+      await frame();
+      const row = document.getElementById("row-274")!;
+      const scroller = host.closest("#scroller")!;
+      const below = row.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top;
+      const rounds = Number.isInteger(scroller.scrollTop);
+      row.style.minHeight = "300px";
+      // Renders at once, before the element hears of the new height.
+      host.retry();
+      return { below, rounds };
+    });
+  // More than half a pixel is in view, so the row is the first. In Firefox, which does not
+  // round, it is less, so the next row is, and the scroller is where virtual-core has it.
+  expect(below).toBeCloseTo(rounds ? 0.75 : 0.375, 1);
+  if (rounds) await expectPlace(page, "row-274", 99.25);
+  else await expectPlace(page, "row-275", -0.375);
+});
 
 test("a render before the scroll event does not undo the scrolling", async ({ page }) => {
   const { row } = await openList(page);
