@@ -323,6 +323,15 @@ npm run check
 
 To try a change in a browser, use the [playground](playground/README.md): it runs the element from `src`, without a build. `npm run test:playground` checks its pages, in Chromium; run `npm ci --prefix playground` once before, and stop a playground that is running.
 
+### Updating `@tanstack/virtual-core`
+
+The version is pinned exactly, and Dependabot leaves it alone, because the element relies on parts of virtual-core that are not documented: `_didMount()`, `_willUpdate()`, `shouldAdjustScrollPositionOnItemSizeChange`, `scrollRect` and `scrollOffset`; that it rebuilds its layout when `getItemKey` or `rangeExtractor` is another function; and when it scrolls by itself, which is after `scrollToIndex` and when a measured row has another height. To raise the version by hand:
+
+1. Read what changed in virtual-core between the two versions, for those parts above all.
+2. Set the exact version, without a caret, in `package.json`, and in the table under [Install](#install). Run `npm install`.
+3. Run `npm run check`, with the browser tests in all three browsers. `test/browser/place.spec.ts` guards what depends on virtual-core most: reveals, scrolling next to rows that change height, and rows that load above the reader. The unit test in `src/build.test.ts` fails when virtual-core's license no longer matches `THIRD-PARTY-NOTICES.txt`.
+4. Add a changeset, as the update changes the published package.
+
 ## Releasing
 
 Releases go through [changesets](https://github.com/changesets/changesets):
