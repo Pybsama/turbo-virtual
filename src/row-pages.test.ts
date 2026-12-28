@@ -21,8 +21,8 @@ function setup() {
   });
   /** Has the page at `offset` loaded with this answer. */
   const load = async (offset: number, page: Page) => {
-    // Fresh rows would not be requested.
-    pages.markStale();
+    // Fresh rows would not be requested. As at a start from a snapshot: all are stale.
+    pages.opened([], true);
     answer.mockResolvedValueOnce(page);
     pages.want([offset]);
     expect(pages.loading).toBe(true);
@@ -30,8 +30,7 @@ function setup() {
   };
   /** Applies a refresh that brings the same keys and version again. */
   const refreshUnchanged = () => {
-    pages.replaceKeys(new KeyList(["a", "b", "c", "d"]), "1");
-    pages.markStale();
+    pages.refreshed(new KeyList(["a", "b", "c", "d"]), "1", []);
   };
   return { pages, answer, onStale, onChange, load, refreshUnchanged };
 }
@@ -67,18 +66,15 @@ describe("RowPages", () => {
     const { pages, load, onStale } = setup();
     await load(0, page("ab", "2"));
     await load(2, page("cd", "2"));
-    pages.replaceKeys(new KeyList(["a", "b", "c", "d"]), "1");
-    pages.markStale();
+    pages.refreshed(new KeyList(["a", "b", "c", "d"]), "1", []);
     await load(0, page("ab", "2"));
     expect(onStale).toHaveBeenCalledTimes(1);
 
-    pages.replaceKeys(new KeyList(["a", "b", "c", "d"]), "2");
-    pages.markStale();
+    pages.refreshed(new KeyList(["a", "b", "c", "d"]), "2", []);
     await load(0, page("ab", "3"));
     expect(onStale).toHaveBeenCalledTimes(2);
 
-    pages.replaceKeys(new KeyList(["b", "a", "c", "d"]), "2");
-    pages.markStale();
+    pages.refreshed(new KeyList(["b", "a", "c", "d"]), "2", []);
     await load(0, page("ab", "2"));
     expect(onStale).toHaveBeenCalledTimes(3);
   });
@@ -142,8 +138,7 @@ describe("RowPages", () => {
     expect(pages.isConfirmed("a")).toBe(false);
     expect(pages.unavailable("a")).toBe(true);
 
-    pages.replaceKeys(new KeyList(["b", "a", "c", "d"]), "2");
-    pages.markStale();
+    pages.refreshed(new KeyList(["b", "a", "c", "d"]), "2", []);
     // Not confirmed yet, but its page is about to be requested.
     expect(pages.isConfirmed("a")).toBe(false);
     expect(pages.unavailable("a")).toBe(false);
@@ -159,8 +154,7 @@ describe("RowPages", () => {
     expect(pages.isConfirmed("b")).toBe(false);
     expect(pages.isRefuted).toBe(true);
 
-    pages.replaceKeys(new KeyList(["a", "c", "d"]), "2");
-    pages.markStale();
+    pages.refreshed(new KeyList(["a", "c", "d"]), "2", []);
     expect(pages.isRefuted).toBe(false);
     expect(pages.isConfirmed("a")).toBe(true);
   });
@@ -184,6 +178,26 @@ describe("RowPages", () => {
     expect(onStale).toHaveBeenCalledTimes(2);
     expect(pages.isConfirmed("a")).toBe(false);
     expect(pages.isRefuted).toBe(true);
+  });
+
+  test("requests the rows of a refresh that may be from before the change", async () => {
+    const { pages, answer, load } = setup();
+    await load(0, page("ab", "2"));
+    // The same keys and version again: the list stays stale, and these rows prove nothing.
+    pages.refreshed(new KeyList(["a", "b", "c", "d"]), "1", page("ab").rows);
+    expect(pages.get("a")).toBe('<li id="a"></li>');
+    answer.mockResolvedValueOnce(page("ab"));
+    pages.want([0]);
+    expect(pages.loading).toBe(true);
+    await vi.waitFor(() => expect(pages.loading).toBe(false));
+  });
+
+  test("takes the rows of a refresh that brings other keys as they are", () => {
+    const { pages } = setup();
+    pages.refreshed(new KeyList(["b", "a", "c", "d"]), "2", page("ba").rows);
+    expect(pages.isConfirmed("a")).toBe(true);
+    pages.want([0]);
+    expect(pages.loading).toBe(false);
   });
 
   test("takes a page of another source for a sign that all is well", async () => {
