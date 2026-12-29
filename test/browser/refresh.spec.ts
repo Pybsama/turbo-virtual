@@ -483,6 +483,100 @@ for (const type of ["submit", "button", "reset", "image"]) {
   });
 }
 
+const replacements = {
+  "a select": `<select ${note}><option>server</option></select>`,
+  "an input without a selection": `<input ${note} type="number" value="456">`,
+  "what is no field": `<div ${note} tabindex="0">server</div>`,
+};
+for (const [name, after] of Object.entries(replacements)) {
+  test(`a focused field can become ${name}`, async ({ page }) => {
+    const markup: Markup = { field: ["row-5", `<input ${note} value="123">`] };
+    await serveMarkup(page, markup);
+    const { admin, refresh, row } = await openList(page);
+    const field = page.locator("#row-5-note");
+    await field.evaluate((element: HTMLInputElement) => {
+      element.focus();
+      element.setSelectionRange(1, 3);
+    });
+    // With a control before it that is new, so that only its id tells which one it was.
+    markup.field = ["row-5", `<button type="button">New</button>${after}`];
+    await admin("bump", { id: "row-5" });
+    await admin("bump", { id: "row-6" });
+    await refresh();
+    await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 1");
+    await expect(row("row-6").locator(".t")).toHaveText("cards row-6 rev 1");
+    await expect(field).toBeFocused();
+  });
+}
+
+test("a focused field keeps its selection when it is wrapped", async ({ page }) => {
+  const markup: Markup = { field: ["row-5", `<input ${note} value="server">`] };
+  await serveMarkup(page, markup);
+  const { admin, refresh, row } = await openList(page);
+  const field = page.locator("#row-5-note");
+  await field.evaluate((element: HTMLInputElement) => {
+    element.focus();
+    element.setSelectionRange(1, 3);
+  });
+  markup.field = ["row-5", `<p><input ${note} value="server"></p>`];
+  await admin("bump", { id: "row-5" });
+  await refresh();
+  await expect(row("row-5").locator("p input")).toBeFocused();
+  expect(
+    await field.evaluate((element: HTMLInputElement) => [
+      element.selectionStart,
+      element.selectionEnd,
+    ]),
+  ).toEqual([1, 3]);
+});
+
+for (const [name, target] of [
+  ["without focus", null],
+  ["with focus on it", "#row-5"],
+  ["with focus on a button in it", "#row-5 button"],
+  ["with focus on a field in it", "#row-5-note"],
+] as const) {
+  test(`a row takes another tag: ${name}`, async ({ page }) => {
+    const markup: Markup = { field: ["row-5", `<input ${note}>`] };
+    await serveMarkup(page, markup);
+    const { admin, refresh, row } = await openList(page);
+    if (target) await page.locator(target).focus();
+    markup.rowTag = ["row-5", "div"];
+    await admin("bump", { id: "row-5" });
+    await refresh();
+    await expect(page.locator("#rows > div#row-5")).toHaveAttribute("data-index", "4");
+    await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 1");
+    if (target) await expect(page.locator(target)).toBeFocused();
+
+    // The element holds the row that is there now: updates reach it, and there is one of it.
+    await admin("bump", { id: "row-5" });
+    await refresh();
+    await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 2");
+    expect((await mountedKeys(page)).slice(3, 7)).toEqual(["row-4", "row-5", "row-6", "row-7"]);
+    if (target) await expect(page.locator(target)).toBeFocused();
+  });
+}
+
+test("a row that takes another tag is there once when a listener cancels its morph", async ({
+  page,
+}) => {
+  const markup: Markup = {};
+  await serveMarkup(page, markup);
+  const { admin, refresh, row } = await openList(page);
+  await page.evaluate(() => {
+    document.addEventListener("turbo:before-morph-element", (event) => {
+      if ((event.target as Element).id === "row-5") event.preventDefault();
+    });
+  });
+  markup.rowTag = ["row-5", "div"];
+  await admin("bump", { id: "row-5" });
+  await admin("bump", { id: "row-6" });
+  await refresh();
+  await expect(row("row-6").locator(".t")).toHaveText("cards row-6 rev 1");
+  await expect(page.locator("#rows > #row-5")).toHaveCount(1);
+  await expect(page.locator("#rows > div#row-5 .t")).toHaveText("cards row-5 rev 1");
+});
+
 test("a focused button takes its new text and attributes", async ({ page }) => {
   const markup: Markup = {};
   await serveMarkup(page, markup);
