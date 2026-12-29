@@ -828,13 +828,19 @@ test("rows that grow in one render, above and at the edge, do not move the reade
   await expectPlace(page, "row-264", 30);
 });
 
-/** Has the pages that are opened from now on zoomed by CSS. */
-const zoomPages = (page: Page, zoom: number) =>
-  page.addInitScript((zoom) => {
+/**
+ * Has the pages that are opened from now on zoomed by CSS. Skips the test in a browser that
+ * does not tell the zoom, where it is not supported: WebKit on Linux, as in CI, is one.
+ */
+async function zoomPages(page: Page, zoom: number): Promise<void> {
+  const tellsZoom = await page.evaluate(() => "currentCSSZoom" in Element.prototype);
+  test.skip(!tellsZoom, "The browser has no currentCSSZoom");
+  await page.addInitScript((zoom) => {
     document.addEventListener("DOMContentLoaded", () => {
       document.documentElement.style.zoom = `${zoom}`;
     });
   }, zoom);
+}
 
 for (const [zoom, scroller] of [
   [0.9, undefined],
