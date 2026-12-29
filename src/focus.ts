@@ -6,8 +6,10 @@ const FOCUSABLE =
   "a[href], area[href], button, input, select, textarea, summary, iframe, " +
   "audio[controls], video[controls], [contenteditable], [tabindex]";
 
-/** What holds something a reader enters. */
-export const FIELD = 'input, textarea, select, [contenteditable]:not([contenteditable="false" i])';
+/** What holds something a reader enters. The value of an input that is a button is its label. */
+export const FIELD =
+  "input:not([type=submit], [type=button], [type=reset], [type=image]), " +
+  'textarea, select, [contenteditable]:not([contenteditable="false" i])';
 
 /** Whether `element` holds something a reader enters. */
 export function isField(element: Element | null): boolean {

@@ -200,7 +200,7 @@ For a list in a frame, add `refresh="morph"` to the `turbo-frame`.
 
 Focus is kept too. When a refresh removes the row that has focus, focus goes to the next row that is still in the list, or else to the one before: to that row, or to the first focusable element in it when the row is not focusable itself.
 
-A row that has focus is updated like any other. The field that has focus, an `input`, `textarea`, `select` or `contenteditable` element, keeps its value, its selection and its content, so a refresh does not write over what the reader is typing. When an update removes or disables the element that has focus, focus goes to what is in its place, or else to the row or the first focusable element in it. See [Known limits](#known-limits) for what this does not cover.
+A row that has focus is updated like any other. The field that has focus, an `input` that is not a button, a `textarea`, a `select` or a `contenteditable` element, keeps its value, its selection and its content, so a refresh does not write over what the reader is typing. When an update removes or disables the element that has focus, focus goes to what is in its place, or else to the row or the first focusable element in it. See [Known limits](#known-limits) for what this does not cover.
 
 A list that Turbo morphs needs a stable `id` on the list element, the child with `data-turbo-virtual-list`. Turbo pairs elements by their ids. Without one it can replace the list element instead of morphing it, for example when a row has moved to another list on the page. The element then starts over with the new list, the reader's place is lost, and the element says so once on the console.
 
