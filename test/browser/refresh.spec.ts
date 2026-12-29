@@ -461,6 +461,28 @@ for (const [name, { before, after, enter, entered }] of Object.entries(fields)) 
   });
 }
 
+for (const type of ["submit", "button", "reset", "image"]) {
+  test(`a focused input that is a button takes its new label and action: ${type}`, async ({
+    page,
+  }) => {
+    const button = (label: string, action: string) =>
+      `<input ${note} type="${type}" value="${label}" formaction="${action}">`;
+    const markup: Markup = { field: ["row-5", button("Save", "/save")] };
+    await serveMarkup(page, markup);
+    const { admin, refresh, row } = await openList(page);
+    const input = page.locator("#row-5-note");
+    await input.focus();
+    markup.field = ["row-5", button("Delete", "/delete")];
+    await admin("bump", { id: "row-5" });
+    await refresh();
+    await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 1");
+    await expect(input).toHaveAttribute("formaction", "/delete");
+    await expect(input).toHaveAttribute("value", "Delete");
+    await expect(input).toHaveJSProperty("value", "Delete");
+    await expect(input).toBeFocused();
+  });
+}
+
 test("a focused button takes its new text and attributes", async ({ page }) => {
   const markup: Markup = {};
   await serveMarkup(page, markup);
