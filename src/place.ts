@@ -22,37 +22,3 @@ export function readPlace(list: HTMLElement, scrollerTop: number): Place | null 
   }
   return null;
 }
-
-/** Remembers the reader's place, and works out how to get back to one. */
-export class PlaceKeeper {
-  /** Recorded after every render and on every scroll event. */
-  last: Place | null = null;
-  /** Whether the reader was at the anchor edge after the last render or scroll. */
-  lastAtEdge = true;
-  /** A restore in progress. */
-  pending: Place | null = null;
-
-  /**
-   * Px to scroll by so that `pending` is exact, or 0. Clears `pending` when the row
-   * is real, in place, and nothing is loading that could still move it.
-   */
-  correction(
-    rows: ReadonlyMap<string, HTMLElement>,
-    isPlaceholder: (row: Element) => boolean,
-    scrollerTop: number,
-    loading: boolean,
-  ): number {
-    const { pending } = this;
-    const row = pending && rows.get(pending.key);
-    if (!pending || !row || isPlaceholder(row)) return 0;
-    const delta = row.getBoundingClientRect().top - scrollerTop + pending.offset;
-    if (Math.abs(delta) > TOLERANCE) return delta;
-    if (!loading) this.pending = null;
-    return 0;
-  }
-
-  /** Gives up the restore, as the reader has taken over. */
-  release(): void {
-    this.pending = null;
-  }
-}

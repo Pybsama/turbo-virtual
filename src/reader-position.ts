@@ -1,10 +1,27 @@
-import { type Place, PlaceKeeper, readPlace } from "./place.ts";
-import { Reveal, type RevealOptions } from "./reveal.ts";
-import type { RowWindow, ScrollNotice } from "./row-window.ts";
+import { type Place, readPlace, TOLERANCE } from "./place.ts";
+import type { RevealAlign, RowWindow, ScrollNotice } from "./row-window.ts";
 import type { Scroller } from "./scroller.ts";
 
 /** What the reader does to scroll, or to act on what is in view. */
 const TAKEOVERS = ["wheel", "touchstart", "pointerdown", "keydown"];
+
+/** Configuration of a reveal. */
+export interface RevealOptions {
+  /** Default `start`. */
+  align?: RevealAlign;
+  /** Whether to focus the row once it is there, or the first element in it that takes focus. */
+  focus?: boolean;
+}
+
+/** One call to reveal a row, until its promise is settled. */
+interface Reveal {
+  key: string;
+  align: RevealAlign;
+  /** Whether to focus the row once it is there. */
+  focus: boolean;
+  /** Call once, with null when the row will not be shown. */
+  resolve: (row: HTMLElement | null) => void;
+}
 
 /** What {@link ReaderPosition} needs to know of the list. */
 export interface ReaderPositionOptions {
@@ -40,7 +57,12 @@ export class ReaderPosition {
   readonly #options: ReaderPositionOptions;
   readonly #scroller: Scroller;
   readonly #window: RowWindow;
-  readonly #place = new PlaceKeeper();
+  /** Recorded after every render and on every scroll event. */
+  #last: Place | null = null;
+  /** Whether the reader was at the anchor edge after the last render or scroll. */
+  #lastAtEdge = true;
+  /** A restore in progress. */
+  #pending: Place | null = null;
   /** Under way until settled; until then its row is the pending place. */
   #reveal: Reveal | null = null;
   /**
@@ -71,7 +93,7 @@ export class ReaderPosition {
 
   /** The reader's place as last recorded. */
   get last(): Place | null {
-    return this.#place.last;
+    return this.#last;
   }
 
   /** Whether there is no window to work out, as the scroller has no height. */
@@ -81,7 +103,7 @@ export class ReaderPosition {
 
   /** Whether a place or reveal is currently being sought. */
   get isSeeking(): boolean {
-    return this.#place.pending !== null;
+    return this.#pending !== null;
   }
 
   /**
@@ -90,7 +112,9 @@ export class ReaderPosition {
    * the edge where the list opens, who stays there.
    */
   get current(): Place | null {
-    const { pending, last, lastAtEdge } = this.#place;
+    const pending = this.#pending;
+    const last = this.#last;
+    const lastAtEdge = this.#lastAtEdge;
     if (!this.#window.isOpen || this.#window.isHidden) return pending ?? (lastAtEdge ? null : last);
     if (pending && !this.#hasReaderMoved()) return pending;
     if (this.isAtEdge) return null;
@@ -101,7 +125,7 @@ export class ReaderPosition {
 
   /** Whether the reader is at the edge where the list opens. */
   get isAtEdge(): boolean {
-    const { lastAtEdge } = this.#place;
+    const lastAtEdge = this.#lastAtEdge;
     if (!this.#window.isOpen || this.#window.isHidden) return lastAtEdge;
     return this.#isAtEdge() || (lastAtEdge && !this.#window.hasMoved);
   }
@@ -114,7 +138,7 @@ export class ReaderPosition {
       this.#scroller.noteReaderScroll();
       this.release();
     }
-    this.#place.lastAtEdge = this.#isAtEdge() || (this.#place.lastAtEdge && !moved);
+    this.#lastAtEdge = this.#isAtEdge() || (this.#lastAtEdge && !moved);
     if (source === "event") this.#record();
   }
 
@@ -123,22 +147,26 @@ export class ReaderPosition {
     // Or scrolling from before this call would read as the reader taking over.
     this.#window.catchUp();
     this.release();
-    this.#reveal = new Reveal(key, options, this.#options.focusRow);
+    const { align = "start", focus = false } = options;
+    // The executor runs at once, so the reveal is under way from here on.
+    const revealed = new Promise<HTMLElement | null>((resolve) => {
+      this.#reveal = { key, align, focus, resolve };
+    });
     this.#revealedAt = performance.now();
-    this.#place.pending = { key, offset: 0 };
+    this.#pending = { key, offset: 0 };
     this.#scroller.startSeeking(this);
-    return this.#reveal.promise;
+    return revealed;
   }
 
   /** Stops scrolling to a place: the reader or something newer goes first. */
   release(): void {
     const reveal = this.#reveal;
-    if (this.#place.pending) this.#window.cancelScroll();
-    this.#place.release();
+    if (this.#pending) this.#window.cancelScroll();
+    this.#pending = null;
     this.#scroller.stopSeeking(this);
     this.#revealedAt = 0;
     this.#reveal = null;
-    reveal?.settle(null);
+    if (reveal) this.#settle(reveal, null);
   }
 
   /** Ends a reveal that nothing can come of any more. Also for a hidden list, which is not rendered. */
@@ -151,11 +179,11 @@ export class ReaderPosition {
 
   /** Brings the reader back to a place, over the next renders. Null leaves them be. */
   restore(place: Place | null): void {
-    const { pending } = this.#place;
+    const pending = this.#pending;
     // A reveal of a row that is still there goes on.
     if (pending && pending.key === place?.key) return;
     this.release();
-    this.#place.pending = place;
+    this.#pending = place;
     if (place) this.#scroller.startSeeking(this);
   }
 
@@ -164,7 +192,7 @@ export class ReaderPosition {
    * the old offset first would unmount the rows in view when they have moved far.
    */
   approach(): void {
-    const { pending } = this.#place;
+    const pending = this.#pending;
     if (!pending || !this.#window.isOpen || this.#window.isHidden) return;
     // Without a scroll event to follow, virtual-core would go on as if scrolling.
     if (this.#window.scrollToPlace(this.#options.indexOf(pending.key), pending.offset)) {
@@ -174,14 +202,13 @@ export class ReaderPosition {
 
   /** Scrolls to where the reader should be after a render, and records the place. */
   afterRender(rows: ReadonlyMap<string, HTMLElement>): void {
-    const place = this.#place;
-    if (place.pending) {
-      this.#seek(rows, place.pending);
-    } else if (this.#options.opensAtEnd() && place.lastAtEdge && !this.#isAtEdge()) {
+    if (this.#pending) {
+      this.#seek(rows, this.#pending);
+    } else if (this.#options.opensAtEnd() && this.#lastAtEdge && !this.#isAtEdge()) {
       this.#window.scrollToOffset(this.#window.endOffset);
     }
     this.#record();
-    place.lastAtEdge = this.#isAtEdge();
+    this.#lastAtEdge = this.#isAtEdge();
     this.#settleReveal(rows);
   }
 
@@ -204,7 +231,7 @@ export class ReaderPosition {
   }
 
   #record(): void {
-    this.#place.last = readPlace(this.#options.list, this.#scroller.top);
+    this.#last = readPlace(this.#options.list, this.#scroller.top);
     this.#recordedAt = this.#scroller.offset;
   }
 
@@ -228,15 +255,30 @@ export class ReaderPosition {
       return;
     }
     const scroller = this.#scroller;
-    if (this.#reveal) pending.offset = this.#reveal.offset(row, scroller.height);
+    if (this.#reveal) pending.offset = this.#revealOffset(this.#reveal.align, row);
     // A reveal of a row that is not confirmed goes on, as a refresh can still move it.
     const loading = isLoading() || (this.#reveal !== null && !isConfirmed(pending.key));
-    const delta = this.#place.correction(rows, isPlaceholder, this.#scroller.top, loading);
+    const delta = this.#correction(rows, loading);
     if (delta === 0) return;
     const before = scroller.offset;
     this.#window.scrollBy(delta);
     // At the end of the scroller this is as close as it gets.
-    if (scroller.offset === before && !loading) this.#place.pending = null;
+    if (scroller.offset === before && !loading) this.#pending = null;
+  }
+
+  /**
+   * Px to scroll by so that the pending place is exact, or 0. Clears it when the row
+   * is real, in place, and nothing is loading that could still move it.
+   */
+  #correction(rows: ReadonlyMap<string, HTMLElement>, loading: boolean): number {
+    const scrollerTop = this.#scroller.top;
+    const pending = this.#pending;
+    const row = pending && rows.get(pending.key);
+    if (!pending || !row || this.#options.isPlaceholder(row)) return 0;
+    const delta = row.getBoundingClientRect().top - scrollerTop + pending.offset;
+    if (Math.abs(delta) > TOLERANCE) return delta;
+    if (!loading) this.#pending = null;
+    return 0;
   }
 
   #settleReveal(rows: ReadonlyMap<string, HTMLElement>): void {
@@ -247,9 +289,30 @@ export class ReaderPosition {
     if (row && !isPlaceholder(row) && isConfirmed(reveal.key)) {
       this.#reveal = null;
       this.#window.finishScroll();
-      reveal.settle(row);
+      this.#settle(reveal, row);
     } else {
       this.settleHopeless();
     }
+  }
+
+  /** Px that `row` has to sit above the top of the viewport, for a reveal aligned so. */
+  #revealOffset(align: RevealAlign, row: HTMLElement): number {
+    if (align === "start") return 0;
+    const spare = this.#scroller.height - row.getBoundingClientRect().height;
+    if (align === "end") return -spare;
+    // Fails to compile when there is another alignment to tell apart.
+    align satisfies "center";
+    return -spare / 2;
+  }
+
+  /** Ends a reveal that is no longer under way, with null when the row will not be shown. */
+  #settle(reveal: Reveal, row: HTMLElement | null): void {
+    try {
+      if (row && reveal.focus) this.#options.focusRow(row);
+    } catch (error) {
+      // The row is there all the same, and the caller waits for it.
+      reportError(error);
+    }
+    reveal.resolve(row);
   }
 }
