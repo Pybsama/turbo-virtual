@@ -774,7 +774,7 @@ test("present behavior: the view follows a row with focus that moves up", async 
   await expect(page.locator("#msg_8763")).not.toBeAttached();
 });
 
-test("a change to a message empties its note once the note has no focus", async ({ page }) => {
+test("a change to a message empties its note, unless the note has focus", async ({ page }) => {
   await page.goto("/live");
   await goTo(page, "msg_4000", 30);
   const row = page.locator("#msg_4000");
@@ -789,7 +789,7 @@ test("a change to a message empties its note once the note has no focus", async 
   await expect(row).toHaveClass(/starred/);
   await expect(note).toHaveValue("");
 
-  // The focus stays in the note, and the change waits until it leaves.
+  // The focus stays in the note: the message changes, and the note keeps the draft.
   await note.fill("draft");
   await renderAfter(page, () =>
     page
@@ -797,11 +797,12 @@ test("a change to a message empties its note once the note has no focus", async 
       .evaluate((form) => (form as HTMLFormElement).requestSubmit()),
   );
   await expect(page.locator("#rows > :not([id])")).toHaveCount(0);
-  await expect(note).toHaveValue("draft");
-  await expect(row).toHaveClass(/starred/);
-  await other.focus();
   await expect(row).not.toHaveClass(/starred/);
-  await expect(note).toHaveValue("");
+  await expect(note).toHaveValue("draft");
+  await expect(note).toBeFocused();
+  // It keeps it when the focus leaves, until the message next changes.
+  await other.focus();
+  await expect(note).toHaveValue("draft");
 
   // A message that did not change is left alone.
   await expect(other).toHaveValue("other");

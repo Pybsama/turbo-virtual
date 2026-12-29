@@ -22,6 +22,10 @@ declare global {
     tagged: Element[];
     /** Ids of the elements Turbo has morphed. */
     morphed: string[];
+    /** How many `focus` and `blur` events there have been. */
+    focusEvents: number;
+    /** What had focus in the first microtask after each morph of a row began. */
+    probed: { inRow: boolean; disabled: boolean }[];
   }
 }
 
@@ -165,8 +169,6 @@ for (const mode of ["frame", "page"] as const) {
           element.selectionEnd,
         ]),
       ).toEqual([0, 5]);
-      await expect(text).toHaveText("cards row-265 rev 0");
-      await row("row-266").focus();
       await expect(text).toHaveText("cards row-265 rev 1");
     });
 
@@ -372,7 +374,203 @@ test("a focused row that moves keeps focus and draft without moveBefore", async 
   await expect(row("row-5")).toHaveAttribute("data-index", "1");
   await expect(note).toBeFocused();
   await expect(note).toHaveValue("draft");
+  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 1");
+});
+
+const note = 'id="row-5-note" aria-label="note"';
+const options = (selected: string) =>
+  ["a", "b", "c"].map((name) => `<option${name === selected ? " selected" : ""}>${name}</option>`);
+/** A field the server sends, what it sends next, what the reader does, and what then holds. */
+const fields: Record<
+  string,
+  { before: string; after: string; enter: (page: Page) => Promise<void>; entered: unknown }
+> = {
+  "an input": {
+    before: `<input ${note} value="server 0">`,
+    after: `<input ${note} value="server 1">`,
+    enter: async (page) => {
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type("draft");
+      await page.keyboard.press("Shift+ArrowLeft");
+    },
+    entered: ["draft", 4, 5],
+  },
+  "a textarea": {
+    before: `<textarea ${note}>server 0</textarea>`,
+    after: `<textarea ${note}>server 1</textarea>`,
+    enter: async (page) => {
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type("draft");
+    },
+    entered: ["draft", 5, 5],
+  },
+  "a select": {
+    before: `<select ${note}>${options("").join("")}</select>`,
+    after: `<select ${note}>${options("a").join("")}</select>`,
+    enter: async (page) => {
+      await page.locator("#row-5-note").selectOption("c");
+    },
+    entered: ["c"],
+  },
+  "editable text": {
+    before: `<div ${note} contenteditable>server 0</div>`,
+    after: `<div ${note} contenteditable>server 1</div>`,
+    enter: async (page) => {
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type("draft");
+    },
+    entered: ["draft"],
+  },
+  "a checkbox": {
+    before: `<input ${note} type="checkbox">`,
+    after: `<input ${note} type="checkbox">`,
+    enter: async (page) => {
+      await page.keyboard.press("Space");
+    },
+    entered: [true],
+  },
+};
+for (const [name, { before, after, enter, entered }] of Object.entries(fields)) {
+  test(`a focused field keeps what the reader entered: ${name}`, async ({ page }) => {
+    const markup: Markup = { field: ["row-5", before] };
+    await serveMarkup(page, markup);
+    const { admin, refresh, row } = await openList(page);
+    const field = page.locator("#row-5-note");
+    await field.focus();
+    await enter(page);
+    await field.evaluate((element) => Object.assign(element, { original: true }));
+    const state = () =>
+      field.evaluate((element) => {
+        if (element instanceof HTMLInputElement && element.type === "checkbox") {
+          return [element.checked];
+        }
+        if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+          return [element.value, element.selectionStart, element.selectionEnd];
+        }
+        return [element instanceof HTMLSelectElement ? element.value : element.textContent];
+      });
+    expect(await state()).toEqual(entered);
+    markup.field = ["row-5", after];
+    // On the first page, so the refresh itself brings the new content.
+    await admin("bump", { id: "row-5" });
+    await refresh();
+    await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 1");
+    await expect(field).toBeFocused();
+    expect(await state()).toEqual(entered);
+    expect(await field.evaluate((element) => "original" in element)).toBe(true);
+  });
+}
+
+test("a focused button takes its new text and attributes", async ({ page }) => {
+  const markup: Markup = {};
+  await serveMarkup(page, markup);
+  const { admin, refresh, row } = await openList(page);
+  const button = row("row-5").locator("button");
+  await button.focus();
+  await button.evaluate((element) => Object.assign(element, { original: true }));
+  await page.evaluate(() => {
+    window.focusEvents = 0;
+    for (const type of ["focus", "blur"]) {
+      document.addEventListener(type, () => window.focusEvents++, { capture: true });
+    }
+  });
+  markup.button = ["row-5", 'data-state="new"'];
+  markup.buttonText = ["row-5", "Actions"];
+  await admin("bump", { id: "row-5" });
+  await refresh();
+  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 1");
+  await expect(button).toHaveAttribute("data-state", "new");
+  await expect(button).toHaveText("Actions");
+  await expect(button).toBeFocused();
+  expect(await button.evaluate((element) => "original" in element)).toBe(true);
+  expect(await page.evaluate(() => window.focusEvents)).toBe(0);
+});
+
+for (const [where, target] of [
+  ["within its row", "#row-5 button"],
+  ["to another row", "#row-7 input"],
+] as const) {
+  test(`a row is let go of when focus moves ${where} as a refresh begins`, async ({ page }) => {
+    const { admin, list, row } = await openList(page);
+    await row("row-5").locator("input").focus();
+    const update = async () => {
+      await admin("bump", { id: "row-6" });
+      return admin("bump", { id: "row-5" });
+    };
+    let { keys, version } = await update();
+    await list.evaluate(
+      (host, [keys, version, target]) => {
+        host.setAttribute("keys", keys);
+        host.setAttribute("version", version);
+        document.querySelector<HTMLElement>(target)!.focus();
+      },
+      [keys.join(" "), version, target] as const,
+    );
+    await expect(row("row-6").locator(".t")).toHaveText("cards row-6 rev 1");
+    await expect(page.locator(target)).toBeFocused();
+    await page.locator(target).evaluate((element: HTMLElement) => element.blur());
+    ({ keys, version } = await update());
+    await list.evaluate(
+      (host, [keys, version]) => {
+        host.setAttribute("keys", keys);
+        host.setAttribute("version", version);
+      },
+      [keys.join(" "), version] as const,
+    );
+    await expect(row("row-6").locator(".t")).toHaveText("cards row-6 rev 2");
+    await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 2");
+  });
+}
+
+test("a field with focus in another row does not hold back a button", async ({ page }) => {
+  const markup: Markup = {};
+  await serveMarkup(page, markup);
+  const { admin, refresh, row } = await openList(page);
+  const button = row("row-5").locator("button");
+  await row("row-4").locator("input").focus();
+  await button.evaluate((element) => {
+    // As a roving tabindex does: focus comes to the row as its update begins.
+    document.addEventListener("turbo:before-morph-element", ({ target }) => {
+      if (target === element.closest("li")) element.focus();
+    });
+  });
+  markup.buttonText = ["row-5", "Actions"];
+  await admin("bump", { id: "row-5" });
+  await refresh();
+  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 1");
+  await expect(button).toHaveText("Actions");
+});
+
+test("a row the application pinned is not updated while it has focus", async ({ page }) => {
+  const { admin, refresh, row } = await openList(page);
+  await row("row-5").evaluate((element) => element.setAttribute("data-turbo-virtual-pin", ""));
+  const field = row("row-5").locator("input");
+  await field.focus();
+  await page.keyboard.type("draft");
+  await admin("bump", { id: "row-5" });
+  await admin("bump", { id: "row-6" });
+  await refresh();
+  await expect(row("row-6").locator(".t")).toHaveText("cards row-6 rev 1");
   await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 0");
+  await expect(field).toHaveValue("draft");
+});
+
+test("a row pinned while rows are being updated is left as it is", async ({ page }) => {
+  const { admin, refresh, row } = await openList(page);
+  await page.evaluate(() => {
+    document.addEventListener("turbo:before-morph-element", ({ target }) => {
+      if ((target as Element).id !== "row-5") return;
+      document.getElementById("row-6")!.setAttribute("data-turbo-virtual-pin", "");
+    });
+  });
+  await admin("bump", { id: "row-5" });
+  await admin("bump", { id: "row-6" });
+  await admin("bump", { id: "row-7" });
+  await refresh();
+  await expect(row("row-7").locator(".t")).toHaveText("cards row-7 rev 1");
+  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 1");
+  await expect(row("row-6").locator(".t")).toHaveText("cards row-6 rev 0");
+  await expect(row("row-6")).toHaveAttribute("data-turbo-virtual-pin");
 });
 
 test("a reveal goes on through a refresh", async ({ page }) => {
@@ -470,8 +668,7 @@ test("focus that a neighbor passes on stays where it was passed", async ({ page 
   await expect(row("row-266").locator("button")).toBeFocused();
 });
 
-// On `main` too: the neighbor is focused at once, and a row with focus is pinned.
-test.fixme("a neighbor that gets focus is still updated by the refresh", async ({ page }) => {
+test("a neighbor that gets focus is still updated by the refresh", async ({ page }) => {
   const { admin, refresh, row } = await openList(page, { mode: "frame" });
   await goTo(page, "row-264");
   await row("row-265").focus();
@@ -481,6 +678,24 @@ test.fixme("a neighbor that gets focus is still updated by the refresh", async (
   await refresh();
   await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
   await admin("release");
+  await expect(row("row-266")).toBeFocused();
+  await expect(row("row-266").locator(".t")).toHaveText("cards row-266 rev 1");
+});
+
+test("a row revealed with focus during a refresh has its new content", async ({ page }) => {
+  const { admin, list, refresh, row } = await openList(page, { mode: "frame" });
+  await goTo(page, "row-264");
+  await admin("bump", { id: "row-266" });
+  await admin("hold");
+  await refresh();
+  await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
+  const revealed = list.evaluate(async (host: TurboVirtualListElement) => {
+    const row = await host.reveal("row-266", { focus: true });
+    return row?.id;
+  });
+  // A reveal waits for the new content before it focuses, so nothing old gets focus.
+  await admin("release");
+  expect(await revealed).toBe("row-266");
   await expect(row("row-266")).toBeFocused();
   await expect(row("row-266").locator(".t")).toHaveText("cards row-266 rev 1");
 });
@@ -532,35 +747,84 @@ test("focus that has moved on is not taken back", async ({ page }) => {
   await expect(row("row-701")).not.toBeAttached();
 });
 
-test("focus returns to the same control when its row is rebuilt", async ({ page }) => {
-  const { admin, list, refresh, row } = await openList(page);
-  // Focus pins no row here, so the row is updated under the reader.
-  await list.evaluate((host) => host.setAttribute("pin", "[data-keep]"));
+test("a row that waited for focus is let go when focus has left the list", async ({ page }) => {
+  const fixture = await setUp(page, {});
+  const { admin, row } = fixture;
+  await wheelAway(page);
+  await admin("remove", { id: "row-265" });
+  // So that the neighbor has to be fetched.
+  for (let n = 266; n <= 700; n++) await admin("remove", { id: `row-${n}` });
+  await admin("hold");
+  await fixture.refresh();
+  await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
   await page.evaluate(() => {
-    // Without it, the row's content is replaced.
+    const outside = document.body.appendChild(document.createElement("button"));
+    outside.focus({ preventScroll: true });
+  });
+  await admin("release");
+  await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+  await expect(row("row-701")).not.toBeAttached();
+});
+
+test("focus that has moved on to a pinned row is kept in it", async ({ page }) => {
+  const markup: Markup = {};
+  await serveMarkup(page, markup);
+  const fixture = await openList(page);
+  const { admin, list, row } = fixture;
+  // Pinned before it has focus, so that focus coming to it changes no pinned rows.
+  await list.evaluate((host) => {
+    host.setAttribute("pin", ":focus-within, .kept");
+    // The page that the refresh brings does not have it.
+    host.addEventListener("turbo:before-morph-attribute", (event) => {
+      const { attributeName } = (event as CustomEvent<{ attributeName: string }>).detail;
+      if (event.target === host && attributeName === "pin") event.preventDefault();
+    });
+  });
+  // Wholly in view, so that focus on its button scrolls nothing, and no render comes of it.
+  await goTo(page, "row-264");
+  await row("row-264").evaluate((element) => element.classList.add("kept"));
+  await row("row-265").focus();
+  await admin("remove", { id: "row-265" });
+  // So that the neighbor is in view, and has to be fetched.
+  for (let n = 266; n <= 700; n++) await admin("remove", { id: `row-${n}` });
+  // Its new content comes with the rows that the refresh has fetched again.
+  markup.noButton = "row-264";
+  await admin("bump", { id: "row-264" });
+  await admin("hold");
+  await fixture.refresh();
+  await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
+  await row("row-264").locator("button").focus();
+  await admin("release");
+  await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+  await expect(row("row-264").locator("button")).not.toBeAttached();
+  await expect(row("row-701")).toBeAttached();
+  expect(await row("row-264").evaluate((element) => element.contains(document.activeElement))).toBe(
+    true,
+  );
+});
+
+test("without a morph, a row with focus inside it waits for its new content", async ({ page }) => {
+  const { admin, refresh, row } = await openList(page);
+  await page.evaluate(() => {
+    // Without it, the row's content is replaced, and what has focus with it.
     Object.assign(window, { Turbo: { ...window.Turbo, morphElements: undefined } });
   });
   const button = row("row-5").locator("button");
   await button.focus();
   await button.evaluate((element) => Object.assign(element, { original: true }));
   await admin("bump", { id: "row-5" });
-  // The refresh would otherwise set the attribute back to the server's.
-  await list.evaluate((host) => {
-    host.addEventListener("turbo:before-morph-attribute", (event) => {
-      if ((event as CustomEvent<{ attributeName: string }>).detail.attributeName === "pin") {
-        event.preventDefault();
-      }
-    });
-  });
+  await admin("bump", { id: "row-6" });
   await refresh();
-  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 1");
+  await expect(row("row-6").locator(".t")).toHaveText("cards row-6 rev 1");
+  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 0");
   await expect(button).toBeFocused();
-  expect(await button.evaluate((element) => "original" in element)).toBe(false);
+  expect(await button.evaluate((element) => "original" in element)).toBe(true);
+  await row("row-6").focus();
+  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 1");
 });
 
 const lostControls = [
   ["disabled", "kept"],
-  ["disabled", "rebuilt"],
   ['style="visibility: hidden"', "kept"],
 ] as const;
 for (const [attribute, how] of lostControls) {
@@ -578,12 +842,6 @@ for (const [attribute, how] of lostControls) {
         }
       });
     });
-    if (how === "rebuilt") {
-      await page.evaluate(() => {
-        // Without it, the row's content is replaced.
-        Object.assign(window, { Turbo: { ...window.Turbo, morphElements: undefined } });
-      });
-    }
     const button = row("row-5").locator("button");
     await button.focus();
     markup.button = ["row-5", attribute];
@@ -592,6 +850,90 @@ for (const [attribute, how] of lostControls) {
     await expect(row("row-5")).toBeFocused();
   });
 }
+
+/** Notes what has focus in the first microtask after a morph of the row `key` begins. */
+async function probeFocus(page: Page, key: string): Promise<void> {
+  await page.evaluate((key) => {
+    window.probed = [];
+    const turbo = window.Turbo;
+    const probing: typeof turbo.morphElements = (current, ...rest) => {
+      if (current.id === key) {
+        queueMicrotask(() => {
+          const active = document.activeElement;
+          window.probed.push({
+            inRow: current.contains(active),
+            disabled: active?.matches(":disabled") ?? false,
+          });
+        });
+      }
+      turbo.morphElements(current, ...rest);
+    };
+    Object.assign(window, { Turbo: { ...turbo, morphElements: probing } });
+  }, key);
+}
+
+const takenControls: Record<string, Markup> = {
+  removed: { noButton: "row-5" },
+  disabled: { button: ["row-5", "disabled"] },
+};
+for (const [how, change] of Object.entries(takenControls)) {
+  test(`an update that leaves the focused control ${how} hands focus on in its row`, async ({
+    page,
+  }) => {
+    const markup: Markup = { focusableRows: false };
+    await serveMarkup(page, markup);
+    const { list, row } = await openList(page);
+    await row("row-5").locator("button").focus();
+    await probeFocus(page, "row-5");
+    Object.assign(markup, change);
+    await list.evaluate((host: TurboVirtualListElement) => host.invalidate("row-5"));
+    await expect.poll(() => page.evaluate(() => window.probed)).toHaveLength(1);
+    expect(await page.evaluate(() => window.probed)).toEqual([{ inRow: true, disabled: false }]);
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+    await expect(row("row-5").locator("input")).toBeFocused();
+  });
+}
+
+test("an update that removes the only control of a row leaves focus to the browser", async ({
+  page,
+}) => {
+  const markup: Markup = { focusableRows: false };
+  await serveMarkup(page, markup);
+  const { list, row } = await openList(page);
+  await row("row-5").locator("button").focus();
+  Object.assign(markup, { noButton: "row-5", field: ["row-5", "<i>none</i>"] });
+  await list.evaluate((host: TurboVirtualListElement) => host.invalidate("row-5"));
+  await expect(row("row-5").locator("i")).toHaveText("none");
+  expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("BODY");
+});
+
+test("a listener that refuses focus is offered it once in a refresh", async ({ page }) => {
+  const markup: Markup = { focusableRows: false };
+  await serveMarkup(page, markup);
+  const { list, refresh, row } = await openList(page);
+  // Focus keeps no row mounted here, so the refresh does not hold the row.
+  await list.evaluate((host) => {
+    host.setAttribute("pin", "[data-keep]");
+    host.addEventListener("turbo:before-morph-attribute", (event) => {
+      if ((event as CustomEvent<{ attributeName: string }>).detail.attributeName === "pin") {
+        event.preventDefault();
+      }
+    });
+  });
+  await row("row-5").locator("button").focus();
+  await handFocusBack(page, "row-5");
+  markup.noButton = "row-5";
+  await refresh();
+  await expect(row("row-5").locator("button")).not.toBeAttached();
+  await expect.poll(() => page.evaluate(() => window.handedBack)).toBe(1);
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+  expect(await page.evaluate(() => window.handedBack)).toBe(1);
+  expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("BODY");
+});
 
 test("writing to the place that the element answers does not move the reader", async ({ page }) => {
   const fixture = await openList(page);

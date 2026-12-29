@@ -167,7 +167,8 @@ export function rowHtml(message: Message): string {
   const star = message.starred ? '<span class="star" role="img" aria-label="Starred">★</span>' : "";
   // The element does not count a margin of the row itself, so the space around the text
   // is padding. That also keeps any margin of an element in the row inside it. A morph
-  // that changes the row empties the note, as the field has no value here.
+  // that changes the row empties the note, as the field has no value here, unless the
+  // note has focus.
   return `<li id="${escape(message.id)}" class="message${unread}${starred}" tabindex="-1">
 <div class="from">${escape(message.from)}</div>
 <div class="subject">${star}${escape(message.subject)}</div>
@@ -287,9 +288,9 @@ ${changeForm("shuffle", "Shuffle")}
 <p>Each message has a field for a note, which is not sent to the server.</p>
 <ul>
 <li>Pinned while you type: type a note, scroll far away with the wheel, and scroll back. The text is still there, because a row stays in the DOM while it has focus.</li>
-<li>Changed while you type: type a note, press the button below, and click back into the note. The change arrives while you type, and the draft and the focus stay. The list keeps the message at the top of the view in place, not the one you type in, so yours can end up out of view. Type on, and the browser scrolls to it; messages that load around it can then push it out of view again, until the next key. A refresh does not update the row that has focus until focus leaves it.</li>
+<li>Changed while you type: type a note, press the button below, and click back into the note. The change arrives while you type, and the draft and the focus stay. The list keeps the message at the top of the view in place, not the one you type in, so yours can end up out of view. Type on, and the browser scrolls to it; messages that load around it can then push it out of view again, until the next key. A refresh updates the row that has focus too, and leaves alone the field you type in.</li>
 </ul>
-<p>When focus leaves a row that is out of view, the row is taken out of the DOM and its draft is lost. A draft in a row in view is lost too when a refresh changes that message, such as by a star, and the row does not have focus or loses it. An application can keep the draft through such a change with <code>data-turbo-permanent</code> and an <code>id</code> on the field; this page does not.</p>
+<p>When focus leaves a row that is out of view, the row is taken out of the DOM and its draft is lost. A draft in a row in view is lost too when a refresh changes that message, such as by a star, and its field does not have focus. An application can keep the draft through such a change with <code>data-turbo-permanent</code> and an <code>id</code> on the field; this page does not.</p>
 <div class="changes">
 ${changeForm("shuffle", "Change this list in 3 seconds", { after: 3000 })}
 </div>

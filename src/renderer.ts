@@ -1,4 +1,9 @@
+import type { MorphOptions } from "@hotwired/turbo";
+import { isField } from "./focus.ts";
 import { pageTurbo } from "./page-turbo.ts";
+
+/** With an option that Turbo hands on to Idiomorph, and that its types do not declare. */
+type IdiomorphOptions = MorphOptions & { ignoreActiveValue: boolean };
 
 /** A row to mount and its position, in px from the top of the scroller's content. */
 export interface RenderItem {
@@ -225,15 +230,30 @@ export class Renderer {
     return row;
   }
 
+  /** Whether an update keeps the elements inside a row. */
+  get morphs(): boolean {
+    return pageTurbo()?.morphElements !== undefined;
+  }
+
   #update(row: HTMLElement, html: string): void {
     // A row the server rendered inline has no record yet, nor any trace of ours.
     const current = this.#html.get(row) ?? row.outerHTML;
     this.#html.set(row, html);
     if (current === html) return;
     const next = buildRow(html);
-    const Turbo = pageTurbo();
-    if (Turbo?.morphElements) Turbo.morphElements(row, next);
-    else row.replaceChildren(...next.childNodes);
+    if (this.morphs) {
+      // Turbo hands the options on to Idiomorph, which then leaves the value of the active
+      // element alone, and its children with it: so only for a field of this row, or a row
+      // that has or gets focus would not be updated at all.
+      // https://github.com/bigskysoftware/idiomorph#form-fields
+      const active = document.activeElement;
+      const options: IdiomorphOptions = {
+        ignoreActiveValue: row.contains(active) && isField(active),
+      };
+      pageTurbo()!.morphElements(row, next, options);
+    } else {
+      row.replaceChildren(...next.childNodes);
+    }
   }
 
   #place(row: HTMLElement, before: Element | null): void {

@@ -128,7 +128,7 @@ test("reveal with focus resolves where controls hide the methods of their form",
   const errors: Error[] = [];
   page.on("pageerror", (error) => errors.push(error));
   await serveMarkup(page, { focusableRows: false });
-  const { list, row } = await openList(page);
+  const { admin, list, row } = await openList(page);
   await goTo(page, "row-900");
   // A form has its controls as properties, by their names.
   await row("row-900").evaluate((element) => {
@@ -149,6 +149,10 @@ test("reveal with focus resolves where controls hide the methods of their form",
   // Again, now that the form is the active element.
   expect(await reveal()).toBe("row-900");
   await expect(row("row-900").locator("form")).toBeFocused();
+  // An update of another row asks what has focus, too.
+  await admin("bump", { id: "row-901" });
+  await list.evaluate((host: TurboVirtualListElement) => host.invalidate("row-901"));
+  await expect(row("row-901").locator(".t")).toHaveText("cards row-901 rev 1");
   expect(errors).toEqual([]);
 });
 
@@ -745,6 +749,29 @@ for (const [where, long] of [
     expect(await input.evaluate((element) => "original" in element)).toBe(true);
   });
 }
+
+test("a hidden list keeps its held editor when its content has changed", async ({ page }) => {
+  // Time still passes by itself; this allows skipping ahead.
+  await page.clock.install();
+  const { admin, list, row } = await openList(page);
+  await goTo(page, "row-264", 30);
+  const input = row("row-265").locator("input");
+  await input.focus();
+  await page.keyboard.type("draft");
+  await input.evaluate((element) => Object.assign(element, { original: true }));
+  await setDisplay(page, "none", 1);
+  await page.clock.runFor(10_000);
+  await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("BODY");
+  await admin("bump", { id: "row-265" });
+  await admin("bump", { id: "row-266" });
+  await setDisplay(page, "");
+  await list.evaluate((host: TurboVirtualListElement) => host.invalidate());
+  // On the same page as row-265.
+  await expect(row("row-266").locator(".t")).toHaveText("cards row-266 rev 1");
+  await expect(row("row-265").locator(".t")).toHaveText("cards row-265 rev 0");
+  await expect(input).toHaveValue("draft");
+  expect(await input.evaluate((element) => "original" in element)).toBe(true);
+});
 
 test("a row growing above the viewport does not move the reader", async ({ page }) => {
   const { row } = await openList(page);

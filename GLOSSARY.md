@@ -33,5 +33,5 @@ The reader's position in the list, represented by the top visible row's key and 
 _Avoid_: Scroll position, anchor position
 
 **Pin**:
-A row kept mounted regardless of scroll position (such as the focused row or one marked `data-turbo-virtual-pin`) whose DOM content is left untouched during refreshes.
+A row kept mounted regardless of scroll position, such as the focused row or one marked `data-turbo-virtual-pin`. Only a row with that attribute is also left as it is by updates.
 _Avoid_: Sticky row, locked row
