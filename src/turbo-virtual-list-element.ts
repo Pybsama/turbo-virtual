@@ -291,12 +291,8 @@ export class TurboVirtualListElement extends HTMLElement {
       keys: () => this.#keys,
       estimate: () => this.#number("estimate", 88),
       opensAtEnd: () => this.#opensAtEnd,
-      returnsToStart: () => this.#returnsToStart,
-      consumeReturnsToStart: () => {
-        this.#returnsToStart = false;
-      },
+      returnsToStart: this.#returnsToStart,
       reserve: (total) => renderer.reserve(total),
-      isPlaceholder: (row) => renderer.isPlaceholder(row),
       signal,
       delegate: {
         mount: (items, total, margin) => {
@@ -309,7 +305,8 @@ export class TurboVirtualListElement extends HTMLElement {
           );
           this.#pages.evicted(removed);
           this.#warnOfMargins(rows);
-          return { rows, holdPlace: this.#position.isSeeking };
+          const measure = [...rows.values()].filter((row) => !renderer.isPlaceholder(row));
+          return { rows, measure, holdPlace: this.#position.isSeeking };
         },
         settled: (items, rows) => {
           this.#pages.want(items.map((item) => item.index));
@@ -384,6 +381,7 @@ export class TurboVirtualListElement extends HTMLElement {
     // Read before aborting: aborting closes RowWindow, after which isAtEdge only
     // answers its last recorded value.
     this.#wasAtEdge = this.#position.isAtEdge;
+    this.#returnsToStart &&= !this.#window.isOpen;
     this.#running.abort();
     this.#running = null;
     this.#position.release();

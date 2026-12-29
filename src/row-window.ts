@@ -26,6 +26,8 @@ type ListOptions = VirtualizerOptions<ScrollTarget, HTMLElement, string>;
 export interface MountOutput {
   /** Every mounted row by key, placeholders included. */
   rows: ReadonlyMap<string, HTMLElement>;
+  /** Mounted non-placeholder rows whose heights should be measured. */
+  measure: Iterable<HTMLElement>;
   /**
    * True while a place is being restored: mounting rows can clamp the scroll
    * offset or move focus, which must not count as the reader taking over.
@@ -66,12 +68,9 @@ export interface RowWindowOptions {
   /** Whether the list opens, and is held, at its end. */
   opensAtEnd: () => boolean;
   /** Whether to open at the start of the list instead of where the scroller is. */
-  returnsToStart: () => boolean;
-  /** Clears the returns-to-start flag once {@link RowWindow.open} has used it. */
-  consumeReturnsToStart: () => void;
+  returnsToStart: boolean;
   /** Reserves at least `totalSize` px of list height so scrolling is not clamped. */
   reserve: (totalSize: number) => void;
-  isPlaceholder: (row: Element) => boolean;
   /** Ends all observation and internal virtual-core subscriptions. */
   signal: AbortSignal;
   delegate: RowWindowDelegate;
@@ -144,8 +143,7 @@ export class RowWindow {
       ...this.#virtualizerOptions(heights),
       ...this.#opening(),
     });
-    if (this.#options.returnsToStart()) this.#options.reserve(virtualizer.getTotalSize());
-    this.#options.consumeReturnsToStart();
+    if (this.#options.returnsToStart) this.#options.reserve(virtualizer.getTotalSize());
     virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item) =>
       heights.movesReader(item.index);
 
@@ -296,7 +294,7 @@ export class RowWindow {
         },
       };
     }
-    return this.#options.returnsToStart() ? { initialOffset: this.#liveScrollMargin } : {};
+    return this.#options.returnsToStart ? { initialOffset: this.#liveScrollMargin } : {};
   }
 
   #scrollerOptions(): Pick<
@@ -424,7 +422,7 @@ export class RowWindow {
       virtualizer.setOptions({ ...virtualizer.options, scrollMargin });
     }
     const items = virtualizer.getVirtualItems();
-    const { rows, holdPlace } = this.#options.delegate.mount(
+    const { rows, measure, holdPlace } = this.#options.delegate.mount(
       items,
       virtualizer.getTotalSize(),
       virtualizer.options.scrollMargin,
@@ -434,8 +432,7 @@ export class RowWindow {
     // A row can scroll as it connects, before its height corrects the scroll offset.
     if (!holdPlace && this.hasMoved) this.catchUp();
     virtualizer.measureElement(null);
-    for (const row of rows.values()) {
-      if (this.#options.isPlaceholder(row)) continue;
+    for (const row of measure) {
       if (heights.isMeasuredBy(() => virtualizer.measureElement(row), row)) continue;
       // While scrolling, that leaves the height for later. In normal flow it counts
       // already, and a place corrected against the DOM would be corrected again.
