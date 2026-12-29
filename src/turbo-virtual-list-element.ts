@@ -138,7 +138,6 @@ export class TurboVirtualListElement extends HTMLElement {
     if (!this.#running || !this.#keys.has(key)) return Promise.resolve(null);
     const revealed = this.#position.reveal(key, options);
     this.#window.render();
-    if (this.#window.isHidden) this.#window.renderWhenShown();
     return revealed;
   }
 

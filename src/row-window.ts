@@ -87,6 +87,10 @@ export class RowWindow {
   readonly #list: HTMLElement;
   #state: { virtualizer: ListVirtualizer; heights: RowHeights; ready: boolean } | null = null;
   #started = false;
+  /** One-shot size observer armed when a render is skipped while the scroller has no height. */
+  #watchingShown: ResizeObserver | null = null;
+  /** Nesting depth of active ResizeObserver callbacks (ours and virtual-core's). */
+  #resizeObserverDepth = 0;
   #rendering = false;
   #renderAgain = false;
   /** Where the scroller was when we last scrolled, rendered, or noticed a scroll. */
@@ -144,10 +148,17 @@ export class RowWindow {
     if (this.#started || this.#options.signal.aborted) return;
     this.#started = true;
     const { host, signal } = this.#options;
+    // Registered before the initial layout pass so a synchronous hide+abort inside it
+    // still disconnects `#watchingShown`.
+    signal.addEventListener("abort", () => this.#stopWatchingShown());
     this.#layoutChanged();
     if (signal.aborted) return;
 
-    const sizes = new ResizeObserver(() => this.#layoutChanged());
+    const sizes = new ResizeObserver(() => {
+      // Arming another ResizeObserver inside an observer callback triggers WebKit's
+      // "ResizeObserver loop completed with undelivered notifications" error.
+      this.#duringResizeObserver(() => this.#layoutChanged());
+    });
     const observeSizes = () => {
       sizes.disconnect();
       this.#scroller.observeSize(sizes);
@@ -162,19 +173,6 @@ export class RowWindow {
       sizes.disconnect();
       children.disconnect();
     });
-  }
-
-  /** For a list hidden so briefly that no observer of its size takes note. */
-  renderWhenShown(): void {
-    const { signal } = this.#options;
-    if (signal.aborted) return;
-    // Its first report comes as soon as there is a size.
-    const shown = new ResizeObserver(() => {
-      shown.disconnect();
-      this.#layoutChanged();
-    });
-    this.#scroller.observeSize(shown);
-    signal.addEventListener("abort", () => shown.disconnect());
   }
 
   #layoutChanged(): void {
@@ -249,8 +247,31 @@ export class RowWindow {
     // Hidden, there is no window to work out, so the rows stay as they are.
     if (!state || !state.ready || this.isHidden) {
       this.#options.delegate.onHidden();
+      // For a list hidden so briefly that no observer of its size takes note.
+      // Gated on `scroller.height === 0` (not `isHidden`) so a visible scroller whose
+      // virtualizer `scrollRect` is still 0 cannot spin a new observer per frame;
+      // virtual-core's row ResizeObserver is not wrapped (rows keep known heights under display: none).
+      if (
+        this.#started &&
+        !this.#scroller.isWindow &&
+        this.#scroller.height === 0 &&
+        !this.#watchingShown &&
+        this.#resizeObserverDepth === 0 &&
+        !this.#options.signal.aborted
+      ) {
+        const shown = new ResizeObserver(() => {
+          // WebKit delivers an initial 0x0 report while still hidden; keep watching
+          // rather than disconnecting and re-arming inside the observer callback.
+          if (this.#scroller.height === 0) return;
+          this.#stopWatchingShown();
+          this.#duringResizeObserver(() => this.#layoutChanged());
+        });
+        this.#watchingShown = shown;
+        this.#scroller.observeSize(shown);
+      }
       return;
     }
+    this.#stopWatchingShown();
     // Measuring and scrolling report changes while a render is under way.
     this.#renderAgain = true;
     if (this.#rendering) return;
@@ -324,6 +345,21 @@ export class RowWindow {
     return this.#scroller.offsetOf(this.#list);
   }
 
+  #stopWatchingShown(): void {
+    if (!this.#watchingShown) return;
+    this.#watchingShown.disconnect();
+    this.#watchingShown = null;
+  }
+
+  #duringResizeObserver(run: () => void): void {
+    this.#resizeObserverDepth++;
+    try {
+      run();
+    } finally {
+      this.#resizeObserverDepth--;
+    }
+  }
+
   #noticeScroll(source: ScrollNotice["source"]): boolean {
     const moved = this.hasMoved;
     if (moved) this.#settledAt = this.#scroller.offset;
@@ -380,6 +416,10 @@ export class RowWindow {
         this.#scroller.noteListScroll();
         this.#settledAt = this.#scroller.offset;
       },
+      observeElementRect: (virtualizer, report) =>
+        typed.observeElementRect(virtualizer, (rect) => {
+          this.#duringResizeObserver(() => report(rect));
+        }),
       observeElementOffset: (virtualizer, report) => {
         // Or its next correction, worked out from the old offset, would undo the scroll.
         this.#reportOffset = () => report(this.#scroller.offset, true);

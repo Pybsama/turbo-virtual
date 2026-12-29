@@ -528,3 +528,73 @@ test("rows left by an earlier connection are shown and refetched", async ({ page
   expect(await row("row-1").evaluate((element) => "inline" in element)).toBe(true);
   await expect(row("row-1")).toHaveAttribute("data-index", "0");
 });
+
+test("invalidate during a brief hide refetches once shown", async ({ page }) => {
+  const errors: Error[] = [];
+  page.on("pageerror", (error) => errors.push(error));
+  const { admin, list, row } = await openList(page);
+  await expect(row("row-1")).toHaveAttribute("data-index", "0");
+  await admin("bump", { id: "row-1" });
+  // Hide, invalidate, and show within one task so the main ResizeObserver sees no change.
+  await list.evaluate((host: TurboVirtualListElement) => {
+    host.style.display = "none";
+    host.invalidate("row-1");
+    host.style.display = "";
+  });
+  await expect(row("row-1").locator(".t")).toHaveText("cards row-1 rev 1");
+  expect(errors).toEqual([]);
+});
+
+test("hidden invalidation arms one wake-up ResizeObserver without spinning", async ({ page }) => {
+  type ObserverWindow = Window & { __resizeObserverCount?: number };
+  const errors: Error[] = [];
+  page.on("pageerror", (error) => errors.push(error));
+  await page.addInitScript(() => {
+    const Real = window.ResizeObserver;
+    let count = 0;
+    window.ResizeObserver = class extends Real {
+      constructor(callback: ResizeObserverCallback) {
+        count++;
+        super(callback);
+      }
+    };
+    Object.defineProperty(window, "__resizeObserverCount", { get: () => count });
+  });
+  const observerCount = () =>
+    page.evaluate(() => (window as ObserverWindow).__resizeObserverCount ?? -1);
+  const waitFrames = () =>
+    page.evaluate(async () => {
+      for (let i = 0; i < 5; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+
+  const { admin, list, row } = await openList(page);
+  await expect(row("row-1")).toHaveAttribute("data-index", "0");
+  await admin("bump", { id: "row-1" });
+  const beforeHide = await observerCount();
+  expect(beforeHide).toBeGreaterThan(0);
+
+  // Hiding alone (delivered via ResizeObserver) must not arm a wake-up observer.
+  await list.evaluate((host) => {
+    host.style.display = "none";
+  });
+  await waitFrames();
+  expect(await observerCount()).toBe(beforeHide);
+
+  // Calling invalidate() while hidden arms exactly one wake-up observer and never re-arms while hidden.
+  await list.evaluate((host: TurboVirtualListElement) => {
+    host.invalidate("row-1");
+  });
+  const afterInvalidate = await observerCount();
+  expect(afterInvalidate).toBe(beforeHide + 1);
+  await waitFrames();
+  expect(await observerCount()).toBe(afterInvalidate);
+
+  // Showing the list wakes it up and settles without creating more observers.
+  await list.evaluate((host) => {
+    host.style.display = "";
+  });
+  await expect(row("row-1").locator(".t")).toHaveText("cards row-1 rev 1");
+  await waitFrames();
+  expect(await observerCount()).toBe(afterInvalidate);
+  expect(errors).toEqual([]);
+});
