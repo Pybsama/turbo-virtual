@@ -529,21 +529,41 @@ test("rows left by an earlier connection are shown and refetched", async ({ page
   await expect(row("row-1")).toHaveAttribute("data-index", "0");
 });
 
-test("invalidate during a brief hide refetches once shown", async ({ page }) => {
-  const errors: Error[] = [];
-  page.on("pageerror", (error) => errors.push(error));
-  const { admin, list, row } = await openList(page);
-  await expect(row("row-1")).toHaveAttribute("data-index", "0");
-  await admin("bump", { id: "row-1" });
-  // Hide, invalidate, and show within one task so the main ResizeObserver sees no change.
-  await list.evaluate((host: TurboVirtualListElement) => {
-    host.style.display = "none";
-    host.invalidate("row-1");
-    host.style.display = "";
+for (const action of ["invalidate", "retry", "changing source"] as const) {
+  test(`${action} during a brief hide refetches once shown`, async ({ page }) => {
+    const errors: Error[] = [];
+    page.on("pageerror", (error) => errors.push(error));
+    const { admin, list, row } = await openList(page);
+    const text = row("row-1").locator(".t");
+    await expect(row("row-1")).toHaveAttribute("data-index", "0");
+    await admin("bump", { id: "row-1" });
+    if (action === "retry") {
+      await admin("fail", { count: 1 });
+      await list.evaluate(async (host: TurboVirtualListElement) => {
+        const failed = new Promise<void>((resolve) => {
+          host.addEventListener("turbo-virtual:error", () => resolve(), { once: true });
+        });
+        host.invalidate("row-1");
+        await failed;
+      });
+      await expect(text).toHaveText("cards row-1 rev 0");
+    }
+
+    // Hide and show within one task so the main ResizeObserver sees no change.
+    await list.evaluate((host: TurboVirtualListElement, action) => {
+      host.style.display = "none";
+      if (action === "invalidate") host.invalidate("row-1");
+      else if (action === "retry") host.retry();
+      else {
+        const original = host.source!;
+        host.source = { load: (request) => original.load(request) };
+      }
+      host.style.display = "";
+    }, action);
+    await expect(text).toHaveText("cards row-1 rev 1");
+    expect(errors).toEqual([]);
   });
-  await expect(row("row-1").locator(".t")).toHaveText("cards row-1 rev 1");
-  expect(errors).toEqual([]);
-});
+}
 
 test("hidden invalidation arms one wake-up ResizeObserver without spinning", async ({ page }) => {
   type ObserverWindow = Window & { __resizeObserverCount?: number };
@@ -580,9 +600,11 @@ test("hidden invalidation arms one wake-up ResizeObserver without spinning", asy
   await waitFrames();
   expect(await observerCount()).toBe(beforeHide);
 
-  // Calling invalidate() while hidden arms exactly one wake-up observer and never re-arms while hidden.
+  // Repeated invalidations of the same and different rows share one wake-up observer.
   await list.evaluate((host: TurboVirtualListElement) => {
     host.invalidate("row-1");
+    host.invalidate("row-1");
+    host.invalidate("row-2");
   });
   const afterInvalidate = await observerCount();
   expect(afterInvalidate).toBe(beforeHide + 1);
