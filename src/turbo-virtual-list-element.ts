@@ -544,7 +544,9 @@ export class TurboVirtualListElement extends HTMLElement {
         // With an entry, virtual-core's observer has seen a change, and there is no render
         // that has taken in the scrolling first.
         if (entry) this.#catchUp();
-        return this.#heights.measure(row, virtualizer);
+        return this.#heights.measure(row, () =>
+          virtualizer.options.estimateSize(virtualizer.indexFromElement(row)),
+        );
       },
       onChange: () => this.#render(),
       ...(this.#opensAtEnd && { anchorTo: "end" }),
@@ -650,7 +652,9 @@ export class TurboVirtualListElement extends HTMLElement {
       if (this.#heights.isMeasuredBy(() => virtualizer.measureElement(row), row)) continue;
       // While scrolling, that leaves the height for later. In normal flow it counts
       // already, and a place corrected against the DOM would be corrected again.
-      const height = this.#heights.measure(row, virtualizer);
+      const height = this.#heights.measure(row, () =>
+        virtualizer.options.estimateSize(virtualizer.indexFromElement(row)),
+      );
       virtualizer.resizeItem(virtualizer.indexFromElement(row), height);
     }
     virtualizer._willUpdate();

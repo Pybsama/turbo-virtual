@@ -1,19 +1,17 @@
-import type { VirtualItem } from "@tanstack/virtual-core";
 import { describe, expect, test } from "vitest";
-import { RowHeights } from "./row-height.ts";
-import type { ListVirtualizer } from "./scroller.ts";
+import { type RenderedRow, RowHeights } from "./row-height.ts";
 
 const HEIGHT = 100;
 /** Where the list starts in its scroller. */
 const MARGIN = 21.25;
 
 /** Rows that start at `starts` from the top of the list, in the form of virtual-core. */
-const itemsAt = (...starts: number[]) =>
+const itemsAt = (...starts: number[]): RenderedRow[] =>
   starts.map((start, index) => ({
     index,
     start: MARGIN + start,
     end: MARGIN + start + HEIGHT,
-  })) as VirtualItem<string>[];
+  }));
 
 const createRow = () =>
   ({
@@ -22,7 +20,7 @@ const createRow = () =>
     getBoundingClientRect: () => ({ height: HEIGHT }),
   }) as unknown as HTMLElement;
 
-const virtualizer = {} as ListVirtualizer;
+const fallback = () => HEIGHT;
 
 describe("RowHeights.movesReader", () => {
   // The start of the row, whether it moves the reader when first measured, and later.
@@ -40,9 +38,9 @@ describe("RowHeights.movesReader", () => {
     const heights = new RowHeights(() => 1000);
     heights.rendered(itemsAt(start), MARGIN);
     const row = createRow();
-    heights.measure(row, virtualizer);
+    heights.measure(row, fallback);
     expect(heights.movesReader(0)).toBe(first);
-    heights.measure(row, virtualizer);
+    heights.measure(row, fallback);
     expect(heights.movesReader(0)).toBe(later);
   });
 
@@ -50,7 +48,7 @@ describe("RowHeights.movesReader", () => {
     let edge = 1000;
     const heights = new RowHeights(() => edge);
     heights.rendered(itemsAt(899.75, 999.75), MARGIN);
-    heights.measure(createRow(), virtualizer);
+    heights.measure(createRow(), fallback);
     expect(heights.movesReader(0)).toBe(true);
     // For a row 50.375 px lower, by a scroller that rounds; and for one much higher.
     for (edge of [950, 1300]) expect(heights.movesReader(1)).toBe(false);

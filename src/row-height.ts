@@ -1,6 +1,11 @@
-import type { VirtualItem } from "@tanstack/virtual-core";
 import { TOLERANCE } from "./place.ts";
-import type { ListVirtualizer } from "./scroller.ts";
+
+/** Where a row was rendered, in px from the top of the scroller's content. */
+export interface RenderedRow {
+  index: number;
+  start: number;
+  end: number;
+}
 
 /** Measures rows for virtual-core, and says which changes in height move the reader. */
 export class RowHeights {
@@ -26,7 +31,7 @@ export class RowHeights {
    *
    * @param margin - What the positions of `items` count from the top of the list.
    */
-  rendered(items: readonly VirtualItem<string>[], margin: number): void {
+  rendered(items: readonly RenderedRow[], margin: number): void {
     this.#edge = null;
     this.#rendered.clear();
     for (const { index, start, end } of items) {
@@ -38,14 +43,14 @@ export class RowHeights {
    * A row's height with its fraction. virtual-core rounds, which is lost in absolute
    * layout, but in normal flow adds up over the mounted rows to a blank tail.
    */
-  measure(row: HTMLElement, virtualizer: ListVirtualizer): number {
+  measure(row: HTMLElement, fallback: () => number): number {
     const known = this.#heights.get(row);
     this.#last = row;
     this.#isFirst = known === undefined;
     // In a hidden list every row measures 0, which would lose the reader's place. A
     // row hidden by itself really has no height.
     if (row.parentElement?.getClientRects().length === 0) {
-      return known ?? virtualizer.options.estimateSize(virtualizer.indexFromElement(row));
+      return known ?? fallback();
     }
     const rounded = row.offsetHeight;
     const exact = row.getBoundingClientRect().height;
