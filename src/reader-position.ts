@@ -1,12 +1,14 @@
 import { type Place, PlaceKeeper, readPlace } from "./place.ts";
 import { Reveal, type RevealOptions } from "./reveal.ts";
-import type { ListOptions, ListVirtualizer, Scroller } from "./scroller.ts";
+import type { RowWindow, ScrollNotice } from "./row-window.ts";
+import type { Scroller } from "./scroller.ts";
 
 /** What the reader does to scroll, or to act on what is in view. */
 const TAKEOVERS = ["wheel", "touchstart", "pointerdown", "keydown"];
 
 /** What {@link ReaderPosition} needs to know of the list. */
 export interface ReaderPositionOptions {
+  window: RowWindow;
   scroller: Scroller;
   list: HTMLElement;
   /** Whether the list opens, and is held, at its end. */
@@ -37,8 +39,7 @@ export interface ReaderPositionOptions {
 export class ReaderPosition {
   readonly #options: ReaderPositionOptions;
   readonly #scroller: Scroller;
-  /** Null until {@link ReaderPosition.attach}. */
-  #virtualizer: ListVirtualizer | null = null;
+  readonly #window: RowWindow;
   readonly #place = new PlaceKeeper();
   /** Under way until settled; until then its row is the pending place. */
   #reveal: Reveal | null = null;
@@ -50,18 +51,13 @@ export class ReaderPosition {
    * come by then.
    */
   #revealedAt = 0;
-  /** Where the scroller was when we last scrolled, rendered or noticed a scroll. */
-  #settledAt = 0;
   /** Where the scroller was when the place was last recorded. */
   #recordedAt = 0;
-  /** Whether virtual-core has scrolled while hidden, which a scroller ignores. */
-  #scrollOwed = false;
-  /** Tells virtual-core where the scroller is, ahead of the scroll event. */
-  #reportOffset!: () => void;
 
   constructor(options: ReaderPositionOptions) {
     this.#options = options;
     this.#scroller = options.scroller;
+    this.#window = options.window;
     for (const type of TAKEOVERS) {
       this.#scroller.target.addEventListener(
         type,
@@ -78,6 +74,16 @@ export class ReaderPosition {
     return this.#place.last;
   }
 
+  /** Whether there is no window to work out, as the scroller has no height. */
+  get isHidden(): boolean {
+    return this.#window.isHidden;
+  }
+
+  /** Whether a place or reveal is currently being sought. */
+  get isSeeking(): boolean {
+    return this.#place.pending !== null;
+  }
+
   /**
    * The place to {@link ReaderPosition.restore} after a change that is about to be made:
    * the one being restored already, or else the one in the DOM. Null for a reader at
@@ -85,8 +91,7 @@ export class ReaderPosition {
    */
   get current(): Place | null {
     const { pending, last, lastAtEdge } = this.#place;
-    const virtualizer = this.#virtualizer;
-    if (!virtualizer || this.isHidden) return pending ?? (lastAtEdge ? null : last);
+    if (!this.#window.isOpen || this.#window.isHidden) return pending ?? (lastAtEdge ? null : last);
     if (pending && !this.#hasReaderMoved()) return pending;
     if (this.isAtEdge) return null;
     // A morph that has changed what is above the list has moved the rows already.
@@ -97,83 +102,26 @@ export class ReaderPosition {
   /** Whether the reader is at the edge where the list opens. */
   get isAtEdge(): boolean {
     const { lastAtEdge } = this.#place;
-    if (!this.#virtualizer || this.isHidden) return lastAtEdge;
-    return this.#isAtEdge(this.#virtualizer) || (lastAtEdge && !this.#hasMoved());
+    if (!this.#window.isOpen || this.#window.isHidden) return lastAtEdge;
+    return this.#isAtEdge() || (lastAtEdge && !this.#window.hasMoved);
   }
 
-  /** Whether there is no window to work out, as the scroller has no height. */
-  get isHidden(): boolean {
-    // Shown again, virtual-core has no window either until it hears of it.
-    return this.#scroller.height === 0 || this.#virtualizer?.scrollRect?.height === 0;
-  }
-
-  /** The list's offset inside the scroller's content. */
-  get scrollMargin(): number {
-    return this.#scroller.offsetOf(this.#options.list);
-  }
-
-  /** How far the top edge of the visible area is below the top of the list. */
-  get edge(): number {
-    return this.#scroller.offset - this.scrollMargin;
-  }
-
-  /** The options with which virtual-core reads and writes the scroll offset. */
-  get scrolling(): Pick<ListOptions, "scrollToFn" | "observeElementOffset"> {
-    const { scrollToFn, observeElementOffset } = this.#scroller.options;
-    return {
-      scrollToFn: (offset, options, virtualizer) => {
-        if (this.isHidden) {
-          this.#scrollOwed = true;
-          return;
-        }
-        // Not the scroller's `scroll-behavior`: positions on the way would read as
-        // the reader's.
-        scrollToFn(offset, { ...options, behavior: "instant" }, virtualizer);
-        this.#scroller.noteListScroll();
-        this.#settledAt = this.#scroller.offset;
-      },
-      observeElementOffset: (virtualizer, report) => {
-        // Or its next correction, worked out from the old offset, would undo the scroll.
-        this.#reportOffset = () => report(this.#scroller.offset, true);
-        return observeElementOffset(virtualizer, (offset, isScrolling) => {
-          // It also reads the offset some time after a scroll. A hidden scroller
-          // answers 0 then, and is back in place when shown without an event.
-          report(this.isHidden ? (virtualizer.scrollOffset ?? offset) : offset, isScrolling);
-        });
-      },
-    };
-  }
-
-  /**
-   * Starts following a virtualizer. Call before it attaches to the scroller: when its
-   * own listener renders, it has to be known whether the reader has left the end.
-   */
-  attach(virtualizer: ListVirtualizer): void {
-    this.#virtualizer = virtualizer;
-    this.#scroller.target.addEventListener(
-      "scroll",
-      () => {
-        if (this.isHidden) return;
-        this.#noticeScroll(virtualizer);
-        this.#record();
-      },
-      { passive: true, signal: this.#options.signal },
-    );
-  }
-
-  /**
-   * The scroll offset at which the last row meets the bottom of the viewport.
-   * virtual-core's own end is the scroller's, and reads as left once rows are added.
-   */
-  endOffset(virtualizer: ListVirtualizer): number {
-    const end = this.scrollMargin + virtualizer.getTotalSize();
-    return Math.max(0, end - this.#scroller.height);
+  /** Called by {@link RowWindow} on browser scroll events and catch-ups. */
+  onScroll({ moved, source }: ScrollNotice): void {
+    // An event for our own scrolling can come after the next resize: the end has
+    // then moved, but the reader has not.
+    if (moved && !this.#scroller.isWhereListPutIt) {
+      this.#scroller.noteReaderScroll();
+      this.release();
+    }
+    this.#place.lastAtEdge = this.#isAtEdge() || (this.#place.lastAtEdge && !moved);
+    if (source === "event") this.#record();
   }
 
   /** Starts revealing a row. Every render from now on brings it closer. */
   reveal(key: string, options: RevealOptions): Promise<HTMLElement | null> {
     // Or scrolling from before this call would read as the reader taking over.
-    this.catchUp();
+    this.#window.catchUp();
     this.release();
     this.#reveal = new Reveal(key, options, this.#options.focusRow);
     this.#revealedAt = performance.now();
@@ -185,7 +133,7 @@ export class ReaderPosition {
   /** Stops scrolling to a place: the reader or something newer goes first. */
   release(): void {
     const reveal = this.#reveal;
-    if (this.#place.pending) this.#virtualizer?.cancelScroll();
+    if (this.#place.pending) this.#window.cancelScroll();
     this.#place.release();
     this.#scroller.stopSeeking(this);
     this.#revealedAt = 0;
@@ -217,51 +165,24 @@ export class ReaderPosition {
    */
   approach(): void {
     const { pending } = this.#place;
-    const virtualizer = this.#virtualizer;
-    if (!pending || !virtualizer || this.isHidden) return;
-    const before = this.#scroller.offset;
-    this.#scrollToPlace(virtualizer, pending);
+    if (!pending || !this.#window.isOpen || this.#window.isHidden) return;
     // Without a scroll event to follow, virtual-core would go on as if scrolling.
-    if (this.#scroller.offset !== before) this.#reportOffset();
-  }
-
-  /**
-   * Takes in scrolling whose event may be still to come. Call before the list changes:
-   * the end of the list is then no longer where the reader left it.
-   */
-  catchUp(): void {
-    if (!this.#virtualizer || this.isHidden) return;
-    if (this.#noticeScroll(this.#virtualizer)) this.#reportOffset();
-  }
-
-  /** Call at the start of a render, before the window is read. */
-  beforeRender(virtualizer: ListVirtualizer): void {
-    this.catchUp();
-    if (this.#scrollOwed) {
-      this.#scrollOwed = false;
-      virtualizer.scrollToOffset(virtualizer.scrollOffset ?? 0);
+    if (this.#window.scrollToPlace(this.#options.indexOf(pending.key), pending.offset)) {
+      this.#window.syncOffset();
     }
-  }
-
-  /** A row can scroll as it connects, before its height corrects the scroll offset. */
-  beforeMeasure(): void {
-    // While restoring a place, mounting rows can clamp the offset or move focus.
-    // Neither means the reader has given up that place.
-    if (!this.#place.pending && this.#hasMoved()) this.catchUp();
   }
 
   /** Scrolls to where the reader should be after a render, and records the place. */
-  afterRender(virtualizer: ListVirtualizer, rows: ReadonlyMap<string, HTMLElement>): void {
+  afterRender(rows: ReadonlyMap<string, HTMLElement>): void {
     const place = this.#place;
     if (place.pending) {
-      this.#seek(virtualizer, rows, place.pending);
-    } else if (this.#options.opensAtEnd() && place.lastAtEdge && !this.#isAtEdge(virtualizer)) {
-      virtualizer.scrollToOffset(this.endOffset(virtualizer));
+      this.#seek(rows, place.pending);
+    } else if (this.#options.opensAtEnd() && place.lastAtEdge && !this.#isAtEdge()) {
+      this.#window.scrollToOffset(this.#window.endOffset);
     }
-    this.#settledAt = this.#scroller.offset;
     this.#record();
-    place.lastAtEdge = this.#isAtEdge(virtualizer);
-    this.#settleReveal(virtualizer, rows);
+    place.lastAtEdge = this.#isAtEdge();
+    this.#settleReveal(rows);
   }
 
   /**
@@ -276,10 +197,10 @@ export class ReaderPosition {
   }
 
   /** Whether the list's first row, or its last when held at its end, is at its edge. */
-  #isAtEdge(virtualizer: ListVirtualizer): boolean {
+  #isAtEdge(): boolean {
     const { offset } = this.#scroller;
-    if (!this.#options.opensAtEnd()) return offset <= virtualizer.options.scrollMargin + 1;
-    return Math.abs(offset - this.endOffset(virtualizer)) <= 1;
+    if (!this.#options.opensAtEnd()) return offset <= this.#window.scrollMargin + 1;
+    return Math.abs(offset - this.#window.endOffset) <= 1;
   }
 
   #record(): void {
@@ -289,44 +210,19 @@ export class ReaderPosition {
 
   /** Whether the reader has scrolled, and not another list in the same scroller. */
   #hasReaderMoved(): boolean {
-    return this.#hasMoved() && !this.#scroller.isWhereListPutIt;
-  }
-
-  /** Whether someone else has scrolled since this was last noted. */
-  #hasMoved(): boolean {
-    return Math.abs(this.#scroller.offset - this.#settledAt) > 1;
-  }
-
-  /** Notes, and answers, whether someone else has scrolled since this was last noted. */
-  #noticeScroll(virtualizer: ListVirtualizer): boolean {
-    // An event for our own scrolling can come after the next resize: the end has
-    // then moved, but the reader has not.
-    const moved = this.#hasMoved();
-    if (moved) {
-      if (this.#hasReaderMoved()) {
-        this.#scroller.noteReaderScroll();
-        this.release();
-      }
-      this.#settledAt = this.#scroller.offset;
-    }
-    this.#place.lastAtEdge = this.#isAtEdge(virtualizer) || (this.#place.lastAtEdge && !moved);
-    return moved;
+    return this.#window.hasMoved && !this.#scroller.isWhereListPutIt;
   }
 
   /** Scrolls towards the pending place, or the last bit when its row is mounted. */
-  #seek(
-    virtualizer: ListVirtualizer,
-    rows: ReadonlyMap<string, HTMLElement>,
-    pending: Place,
-  ): void {
+  #seek(rows: ReadonlyMap<string, HTMLElement>, pending: Place): void {
     const { indexOf, isPlaceholder, isLoading, isConfirmed, isUnavailable } = this.#options;
     const row = rows.get(pending.key);
     if (!row || isPlaceholder(row)) {
       if (this.#reveal) {
-        virtualizer.scrollToIndex(indexOf(pending.key), { align: this.#reveal.align });
+        this.#window.scrollToIndex(indexOf(pending.key), this.#reveal.align);
         return;
       }
-      this.#scrollToPlace(virtualizer, pending);
+      this.#window.scrollToPlace(indexOf(pending.key), pending.offset);
       // Its content will not come, so this is as close as it gets.
       if (isUnavailable(pending.key)) this.release();
       return;
@@ -338,30 +234,19 @@ export class ReaderPosition {
     const delta = this.#place.correction(rows, isPlaceholder, this.#scroller.top, loading);
     if (delta === 0) return;
     const before = scroller.offset;
-    virtualizer.scrollBy(delta);
+    this.#window.scrollBy(delta);
     // At the end of the scroller this is as close as it gets.
     if (scroller.offset === before && !loading) this.#place.pending = null;
   }
 
-  /** Scrolls to where virtual-core has a place, which is exact once its rows are measured. */
-  #scrollToPlace(virtualizer: ListVirtualizer, { key, offset }: Place): void {
-    const [start] = virtualizer.getOffsetForIndex(this.#options.indexOf(key), "start") ?? [];
-    if (start !== undefined) virtualizer.scrollToOffset(start + offset);
-  }
-
-  #settleReveal(virtualizer: ListVirtualizer, rows: ReadonlyMap<string, HTMLElement>): void {
+  #settleReveal(rows: ReadonlyMap<string, HTMLElement>): void {
     const reveal = this.#reveal;
     if (!reveal) return;
     const { isPlaceholder, isConfirmed } = this.#options;
     const row = rows.get(reveal.key);
     if (row && !isPlaceholder(row) && isConfirmed(reveal.key)) {
       this.#reveal = null;
-      // virtual-core would go on for some frames, and undo what scrolls ahead of it in one.
-      // Not before it knows where the scroller is, or a correction would undo our own scroll.
-      if (Math.abs((virtualizer.scrollOffset ?? 0) - this.#scroller.offset) > 1) {
-        this.#reportOffset();
-      }
-      virtualizer.cancelScroll();
+      this.#window.finishScroll();
       reveal.settle(row);
     } else {
       this.settleHopeless();
