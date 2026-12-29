@@ -1,3 +1,5 @@
+import { zoomOf } from "./css-zoom.ts";
+
 type ScrollTarget = HTMLElement | Window;
 
 /** Someone who is bringing a scroller to a place, over several renders. */
@@ -89,12 +91,18 @@ export class Scroller {
   /** The top edge of the visible area, in client coordinates. */
   get top(): number {
     if (!this.#element) return 0;
-    return this.#element.getBoundingClientRect().top + this.#element.clientTop;
+    return this.#element.getBoundingClientRect().top + this.#element.clientTop * this.zoom;
+  }
+
+  /** How many px in client coordinates it moves for each px it scrolls. */
+  get zoom(): number {
+    // The window does not scroll in the px of a zoomed page.
+    return this.#element ? zoomOf(this.#element) : 1;
   }
 
   /** The offset of `element` from the top of the scroller's content. */
   offsetOf(element: Element): number {
-    return element.getBoundingClientRect().top - this.top + this.offset;
+    return (element.getBoundingClientRect().top - this.top) / this.zoom + this.offset;
   }
 
   /** Reports changes in size to `observer`, except the window's: virtual-core sees to those. */

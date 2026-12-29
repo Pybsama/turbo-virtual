@@ -292,6 +292,7 @@ Instead of refreshing through Turbo, you can also fetch the new order yourself a
 - The server contract must hold, or the list goes stale again and again, and with `recover="auto"` refreshes repeatedly: the `X-Turbo-Virtual-Version` header must equal the `version` attribute of the same server state, `page-size` must equal the server's page size, and `version` must not change on every response.
 - `recover="auto"` cannot always tell what Turbo is doing, and its refresh can then cancel a visit, a form submission or the load of a frame; see [`recover="auto"`](#recoverauto).
 - For the page as scroller, use `scroller="window"`. A selector that matches `html` or `body` means the window too. A page whose `body` element is itself the scroll container is not supported.
+- CSS `zoom` is supported when it is on the element that scrolls or on an ancestor of it, in browsers that have [`currentCSSZoom`](https://developer.mozilla.org/en-US/docs/Web/API/Element/currentCSSZoom). With `scroller="window"`, and with a `zoom` between an outer scroller and the list, reveals and the reader's place are off. The zoom of the browser itself is not CSS `zoom`.
 - When content above the element, inside an outer scroller, changes height outside a refresh, the element notices only at its next render.
 - A list that is hidden with `display: none` inside an outer scroller that stays visible is not detected as hidden.
 - While `announce-position` is on, it overwrites `aria-setsize` and `aria-posinset` from the server.

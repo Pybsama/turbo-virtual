@@ -6,6 +6,7 @@ import {
   handFocusBack,
   openList,
   place,
+  roundsPlaces,
   serveMarkup,
   showRow,
   toEnd,
@@ -62,7 +63,7 @@ const setDisplay = (page: Page, display: "none" | "", scrollBy = 0) =>
     [display, scrollBy] as const,
   );
 
-test("reveal resolves with the mounted row at the top", async ({ page }) => {
+test("reveal resolves with the mounted row at the top @pixel-ratio", async ({ page }) => {
   await openList(page);
   expect(await reveal(page, "row-900")).toEqual({
     id: "row-900",
@@ -205,7 +206,7 @@ test("reveal with focus resolves when focusing the row throws", async ({ page })
 });
 
 for (const align of ["center", "end"] as const) {
-  test(`reveal aligns the row to the ${align} of the viewport`, async ({ page }) => {
+  test(`reveal aligns the row to the ${align} of the viewport @pixel-ratio`, async ({ page }) => {
     const { list, row } = await openList(page, { kind: "thread" });
     await reveal(page, "row-252", { align });
     await expect
@@ -221,7 +222,9 @@ for (const align of ["center", "end"] as const) {
 }
 
 for (const align of ["center", "end"] as const) {
-  test(`reveal aligns a row taller than the viewport to its ${align}`, async ({ page }) => {
+  test(`reveal aligns a row taller than the viewport to its ${align} @pixel-ratio`, async ({
+    page,
+  }) => {
     const { list, row } = await openList(page, { kind: "thread" });
     // Mounted, and at the top already: only the alignment is left to move it.
     await goTo(page, "row-252");
@@ -239,12 +242,13 @@ for (const align of ["center", "end"] as const) {
         spare: viewport.height - box.height,
       };
     };
+    const tolerance = (await roundsPlaces(page)) ? 2 : 1;
     await expect
       .poll(async () => {
         const { above, below } = await sides();
         return Math.abs(align === "center" ? above - below : below);
       })
-      .toBeLessThanOrEqual(1);
+      .toBeLessThanOrEqual(tolerance);
     const { above, spare } = await sides();
     expect(spare).toBeLessThan(0);
     expect(above).toBeLessThan(-1);
@@ -773,7 +777,7 @@ test("a hidden list keeps its held editor when its content has changed", async (
   expect(await input.evaluate((element) => "original" in element)).toBe(true);
 });
 
-test("a row growing above the viewport does not move the reader", async ({ page }) => {
+test("a row growing above the viewport does not move the reader @pixel-ratio", async ({ page }) => {
   const { row } = await openList(page);
   await goTo(page, "row-264", 30);
   await row("row-262").evaluate((element) => {
@@ -791,7 +795,7 @@ for (const [than, key] of [
   // The 5 rows above row-235 are about 245 px lower in all, and row-235, at the edge, 85 px higher.
   ["lower", "row-234"],
 ] as const) {
-  test(`rows that load above, ${than} than the estimate, do not move the reader`, async ({
+  test(`rows that load above, ${than} than the estimate, do not move the reader @pixel-ratio`, async ({
     page,
   }) => {
     const { admin, list, row } = await openList(page, { kind: "feed" });
@@ -809,7 +813,7 @@ for (const [than, key] of [
   });
 }
 
-test("rows that grow in one render, above and at the edge, do not move the reader", async ({
+test("rows that grow in one render, above and at the edge, do not move the reader @pixel-ratio", async ({
   page,
 }) => {
   const { list } = await openList(page);
@@ -823,6 +827,74 @@ test("rows that grow in one render, above and at the edge, do not move the reade
   });
   await expectPlace(page, "row-264", 30);
 });
+
+/**
+ * Has the pages that are opened from now on zoomed by CSS. Skips the test in a browser that
+ * does not tell the zoom, where it is not supported: WebKit on Linux, as in CI, is one.
+ */
+async function zoomPages(page: Page, zoom: number): Promise<void> {
+  const tellsZoom = await page.evaluate(() => "currentCSSZoom" in Element.prototype);
+  test.skip(!tellsZoom, "The browser has no currentCSSZoom");
+  await page.addInitScript((zoom) => {
+    document.addEventListener("DOMContentLoaded", () => {
+      document.documentElement.style.zoom = `${zoom}`;
+    });
+  }, zoom);
+}
+
+for (const [zoom, scroller] of [
+  [0.9, undefined],
+  [1.1, undefined],
+  [1.1, "outer"],
+] as const) {
+  test(`a reveal and the place are kept at zoom ${zoom}: ${scroller ?? "own"} scroller`, async ({
+    page,
+  }) => {
+    await zoomPages(page, zoom);
+    const { list, row } = await openList(page, scroller ? { scroller } : {});
+    const view = scroller ? page.locator("#scroller") : list;
+    // Within 2 px on the screen, as WebKit scrolls by whole px of the zoomed page.
+    /** Px on the screen from the top of the view to the row's, and from its bottom to the row's. */
+    const distances = async (id: string) => {
+      const viewport = (await view.boundingBox())!;
+      const box = (await row(id).boundingBox())!;
+      const above = box.y - viewport.y;
+      return { above, below: viewport.height - above - box.height };
+    };
+
+    await reveal(page, "row-264", { align: "center" });
+    await expect
+      .poll(async () => {
+        const { above, below } = await distances("row-264");
+        return Math.abs(above - below);
+      })
+      .toBeLessThanOrEqual(4);
+    await reveal(page, "row-600", { align: "end" });
+    await expect
+      .poll(async () => Math.abs((await distances("row-600")).below))
+      .toBeLessThanOrEqual(2);
+    await reveal(page, "row-900");
+    await expect
+      .poll(async () => Math.abs((await distances("row-900")).above))
+      .toBeLessThanOrEqual(2);
+
+    await view.evaluate((element) => {
+      element.scrollTop += 30;
+    });
+    await expect
+      .poll(async () => Math.abs((await distances("row-900")).above + 30 * zoom))
+      .toBeLessThanOrEqual(2);
+    await row("row-898").evaluate((element) => {
+      element.style.minHeight = "300px";
+    });
+    await expect
+      .poll(async () => (await row("row-898").boundingBox())?.height)
+      .toBeCloseTo(300 * zoom, 0);
+    await expect
+      .poll(async () => Math.abs((await distances("row-900")).above + 30 * zoom))
+      .toBeLessThanOrEqual(2);
+  });
+}
 
 /**
  * Scrolls by `px`, and makes a row 100 px higher in the same task or animation frame. In a
@@ -848,7 +920,7 @@ const scrollAndGrow = (page: Page, when: "task" | "frame", px: number, id: strin
   );
 
 for (const when of ["task", "frame"] as const) {
-  test(`scrolling is kept when a row grows in the same ${when}`, async ({ page }) => {
+  test(`scrolling is kept when a row grows in the same ${when} @pixel-ratio`, async ({ page }) => {
     await openList(page);
     await goTo(page, "row-264", 30);
     await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
@@ -858,7 +930,9 @@ for (const when of ["task", "frame"] as const) {
     await expectPlace(page, key, offset);
   });
 
-  test(`leaving the end is kept when a row grows in the same ${when}`, async ({ page }) => {
+  test(`leaving the end is kept when a row grows in the same ${when} @pixel-ratio`, async ({
+    page,
+  }) => {
     await openList(page, { kind: "thread" });
     await toEnd(page);
     await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
@@ -868,7 +942,7 @@ for (const when of ["task", "frame"] as const) {
 }
 
 /** Opens a list that starts at a fraction of a pixel in its scroller, with rows of whole pixels. */
-async function openAtFraction(page: Page, kind: "cards" | "feed", fraction: number) {
+async function openAtFraction(page: Page, kind: "cards" | "feed", fraction: number, zoom = 1) {
   const fixture = await openList(page, { kind, scroller: "outer" });
   await fixture.admin("banner", { height: 21 + fraction });
   await page.reload();
@@ -880,7 +954,7 @@ async function openAtFraction(page: Page, kind: "cards" | "feed", fraction: numb
     const list = scroller.querySelector("#rows")!;
     return list.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
   });
-  expect(margin % 1).toBe(fraction);
+  expect((margin / zoom) % 1).toBe(fraction);
   return fixture;
 }
 
@@ -889,7 +963,7 @@ for (const [name, more] of [
   ["", 0],
   [", after a change by a fraction", 0.375],
 ] as const) {
-  test(`a row that ends a fraction below the edge counts as above it when it grows${name}`, async ({
+  test(`a row that ends a fraction below the edge counts as above it when it grows${name} @pixel-ratio`, async ({
     page,
   }) => {
     await openAtFraction(page, "cards", 0.25);
@@ -920,7 +994,7 @@ for (const [name, more] of [
   ["", 0],
   [", after a change by a fraction", 0.625],
 ] as const) {
-  test(`a row that starts a fraction above the edge stays when it loads${name}`, async ({
+  test(`a row that starts a fraction above the edge stays when it loads${name} @pixel-ratio`, async ({
     page,
   }) => {
     const { admin, row } = await openAtFraction(page, "feed", 0.75);
@@ -949,7 +1023,70 @@ for (const [name, more] of [
   });
 }
 
-test("the first row in view stays when a row at the edge grows after a reveal", async ({
+test("a row that ends a fraction below the edge counts as above it on a zoomed page", async ({
+  page,
+}) => {
+  await zoomPages(page, 2);
+  // Less than half a px of the list, and more than half a px on the screen.
+  const { admin, refresh, row } = await openAtFraction(page, "cards", 0.375, 2);
+  await reveal(page, "row-264");
+  const distance = () =>
+    row("row-264").evaluate((element) => {
+      const scroller = element.closest("#scroller")!;
+      return element.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    });
+  // By the reader, in an event of its own, so that this is the place and not the reveal's.
+  await page.locator("#scroller").evaluate(async (scroller) => {
+    const row = document.getElementById("row-264")!;
+    scroller.scrollTop += 10;
+    for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+    const below = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    scroller.scrollTop = Math.floor(scroller.scrollTop + below / 2);
+  });
+  await expect.poll(distance).toBeCloseTo(0.75, 1);
+  // The row above it. Were that the reader's place, row-264 would take over how far it is
+  // scrolled past, which is its whole height.
+  await admin("remove", { id: "row-263" });
+  await refresh();
+  await expect(row("row-263")).not.toBeAttached();
+  await expect.poll(async () => Math.abs(await distance())).toBeLessThanOrEqual(2);
+});
+
+test("a row that ends half a pixel below the edge counts as above it at any zoom", async ({
+  page,
+  browserName,
+}) => {
+  // Its heights have other fractions, with which the row ends further down, in view.
+  test.skip(browserName === "firefox", "Firefox does not have the row end at half a pixel");
+  await zoomPages(page, 1.5);
+  const { list } = await openList(page);
+  // 96.625 px on the screen. In px of the list that has no exact number, and six of them add
+  // up to a little more than the 386.5 they are.
+  await page.addStyleTag({ content: "#rows > li { height: 64.4167px }" });
+  const rowAt = (index: number) => page.locator(`#rows > li[data-index="${index}"]`);
+  await expect.poll(async () => (await rowAt(6).boundingBox())?.height).toBeCloseTo(96.625, 1);
+  await list.evaluate(async (host) => {
+    const frames = async () => {
+      for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+    };
+    // The element hears of the new heights first.
+    await frames();
+    const row = host.querySelector('#rows > [data-index="6"]')!;
+    const below = (row.getBoundingClientRect().top - host.getBoundingClientRect().top) / 1.5;
+    host.scrollTop = Math.floor(host.scrollTop + below);
+    await frames();
+  });
+  const distance = async () => (await rowAt(6).boundingBox())!.y - (await list.boundingBox())!.y;
+  const before = await distance();
+  expect(before).toBeCloseTo(0.75, 2);
+  await rowAt(5).evaluate((element) => {
+    element.style.height = "264.4167px";
+  });
+  await expect.poll(async () => (await rowAt(5).boundingBox())?.height).toBeCloseTo(396.625, 1);
+  await expect.poll(async () => Math.abs((await distance()) - before)).toBeLessThanOrEqual(2);
+});
+
+test("the first row in view stays when a row at the edge grows after a reveal @pixel-ratio", async ({
   page,
 }) => {
   await openAtFraction(page, "cards", 0.75);
@@ -981,7 +1118,7 @@ test("the first row in view stays when a row at the edge grows after a reveal", 
   else await expectPlace(page, "row-275", -0.375);
 });
 
-test("a scroll from a row connecting during a render survives a height correction", async ({
+test("a scroll from a row connecting during a render survives a height correction @pixel-ratio", async ({
   page,
 }) => {
   const { list } = await openList(page, { tags: ["div", "scroll-row"], pageSize: 64 });

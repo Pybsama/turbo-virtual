@@ -1,3 +1,4 @@
+import { zoomOf } from "./css-zoom.ts";
 import { TOLERANCE } from "./place.ts";
 
 /** Where a row was rendered, in px from the top of the scroller's content. */
@@ -53,7 +54,7 @@ export class RowHeights {
       return known ?? fallback();
     }
     const rounded = row.offsetHeight;
-    const exact = row.getBoundingClientRect().height;
+    const exact = row.getBoundingClientRect().height / zoomOf(row);
     // Further apart only when the row is transformed, which layout ignores.
     const height = Math.abs(exact - rounded) < 1 ? exact : rounded;
     this.#heights.set(row, height);
