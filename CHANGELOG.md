@@ -1,5 +1,36 @@
 # turbo-virtual
 
+## 0.2.0
+
+### Minor Changes
+
+- [#45](https://github.com/myabc/turbo-virtual/pull/45) [`80fff3b`](https://github.com/myabc/turbo-virtual/commit/80fff3b22c288f498b432b58a23368e89219f823) Thanks [@myabc](https://github.com/myabc)! - A row that has focus is now updated by a refresh like any other row, and the field that has focus keeps its value, selection and content. Before, the whole row was left as it was, which also kept a row stale when the element itself had put focus there: on the neighbor of a removed row, or with `reveal(key, { focus: true })`.
+
+  What changes for an application:
+
+  - `pin` only says which rows stay in the DOM. A row is left as it is only when it has the attribute `data-turbo-virtual-pin`.
+  - In a row with focus, only the field with focus is protected. Put `data-turbo-virtual-pin` on a row with more than one field while it is being edited, and give fields a stable `id`.
+  - When an update removes or disables the element that has focus, focus goes to another element in its row that can take it, or to the row. When there is none, focus is where the browser puts it.
+  - Without Turbo, a row with focus on something inside it is still left as it is. A row that has focus itself can be updated unless the row is itself a field. For example, a focused `contenteditable` row stays unchanged.
+
+### Patch Changes
+
+- [#30](https://github.com/myabc/turbo-virtual/pull/30) [`49fae90`](https://github.com/myabc/turbo-virtual/commit/49fae908c5baab0232c85a5be07b1bb6e5b97c6d) Thanks [@myabc](https://github.com/myabc)! - `place` answers a copy; before, it was the object that the element kept, and writing to it could move the reader at the next refresh.
+
+- [#55](https://github.com/myabc/turbo-virtual/pull/55) [`8cd3136`](https://github.com/myabc/turbo-virtual/commit/8cd3136343b0ce76dfe5b64bcb082330b100f7a8) Thanks [@myabc](https://github.com/myabc)! - A row that the server sends with another tag, as an `article` that becomes a `section`, is now followed to its new element. Before, the list went on working with the old element, which was no longer in the page.
+
+- [#30](https://github.com/myabc/turbo-virtual/pull/30) [`0bf695b`](https://github.com/myabc/turbo-virtual/commit/0bf695bd4416cc1106f5f1704317b4c45cf3f9df) Thanks [@myabc](https://github.com/myabc)! - A list that is morphed to another `src` leaves out a child of the new list whose HTML holds no element, as a `body` element that a script put there; before, the text "null" stood in its place and moved the rows.
+
+- [#56](https://github.com/myabc/turbo-virtual/pull/56) [`5726545`](https://github.com/myabc/turbo-virtual/commit/57265456f801854b3806d449088a2e1ae17aed9e) Thanks [@myabc](https://github.com/myabc)! - A row that a refresh put in the DOM to take the focus is let go of when the list is hidden and refreshed again before the row has loaded. Before, it stayed in the DOM, and was not updated, until focus next entered the list.
+
+- [#38](https://github.com/myabc/turbo-virtual/pull/38) [`3ea4731`](https://github.com/myabc/turbo-virtual/commit/3ea47311e23d65c4e1046184e713deb17e576cfa) Thanks [@myabc](https://github.com/myabc)! - Rows asked for again with `invalidate()`, `retry()` or a new `source` while the list is hidden for a moment are fetched once it is shown; before, only `reveal()` saw to that.
+
+- [#34](https://github.com/myabc/turbo-virtual/pull/34) [`4944a89`](https://github.com/myabc/turbo-virtual/commit/4944a89f98aafdda5085c500b1b48c611bc33064) Thanks [@Pybsama](https://github.com/Pybsama)! - Keep a scroll made by a row's connectedCallback when a row above the reader changes height in the same render.
+
+- [#59](https://github.com/myabc/turbo-virtual/pull/59) [`74b5ccb`](https://github.com/myabc/turbo-virtual/commit/74b5ccb3fee5f3111e8f2fc1bcb8ba5801748357) Thanks [@myabc](https://github.com/myabc)! - Support CSS `zoom` on the element that scrolls or an ancestor of it. Before, `reveal()` went to another row there, and the reader was moved when a row above changed height. A page with `zoom` that scrolls by the window is still not supported.
+
+- [#35](https://github.com/myabc/turbo-virtual/pull/35) [`ea988bd`](https://github.com/myabc/turbo-virtual/commit/ea988bdf8315100a5f7104f22a3492417cc021fa) Thanks [@imanhaikal](https://github.com/imanhaikal)! - The warning about rows with a margin also comes when only rows after the first have one, as with `li + li`, and a row is put before a list that had one row; before, nothing was logged.
+
 ## 0.1.1
 
 ### Patch Changes
