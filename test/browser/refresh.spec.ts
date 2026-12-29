@@ -69,7 +69,7 @@ const taggedRowsKept = (page: Page) =>
 
 for (const mode of ["frame", "page"] as const) {
   test.describe(`${mode} refresh`, () => {
-    test("unchanged", async ({ page }) => {
+    test("unchanged @pixel-ratio", async ({ page }) => {
       const fixture = await setUp(page, { mode });
       await refreshRows(page, fixture);
       await expectPlace(page, "row-264", 30);
@@ -287,7 +287,7 @@ test("new keys set by a script count as a refresh", async ({ page }) => {
   await expect(fixture.row("row-265")).toBeFocused();
 });
 
-test("rows in view stay mounted when many are added above", async ({ page }) => {
+test("rows in view stay mounted when many are added above @pixel-ratio", async ({ page }) => {
   const fixture = await setUp(page, {});
   for (let n = 0; n < 60; n++) await fixture.admin("prepend");
   await refreshRows(page, fixture);

@@ -316,7 +316,17 @@ export async function place(
 }
 
 /**
- * Polls until the row `key` lies `offset` px above the scroller's top edge, within 1 px.
+ * Whether places are off by fractions: WebKit at a fractional device pixel ratio puts the
+ * edges of rows on device pixels, but scrolls by whole CSS pixels.
+ */
+export async function roundsPlaces(page: Page): Promise<boolean> {
+  const browser = page.context().browser()?.browserType().name();
+  return browser === "webkit" && page.evaluate(() => !Number.isInteger(devicePixelRatio));
+}
+
+/**
+ * Polls until the row `key` lies `offset` px above the scroller's top edge, within 1 px,
+ * or 2 px where the browser {@link roundsPlaces}.
  *
  * Measured from that row, not from whichever row `place` names: at an offset of the row's
  * whole height the same position is the next row at 0, and `place` names that one.
@@ -327,6 +337,7 @@ export async function expectPlace(
   offset: number,
   listId = "list",
 ): Promise<void> {
+  const tolerance = (await roundsPlaces(page)) ? 2 : 1;
   await expect
     .poll(async () => {
       const { top, bottom, rows } = await measure(page, listId);
@@ -334,7 +345,7 @@ export async function expectPlace(
       // In view, or ending at the top edge; a row far outside does not count.
       const near =
         row !== undefined &&
-        Math.abs(top - row.top - offset) <= 1 &&
+        Math.abs(top - row.top - offset) <= tolerance &&
         row.bottom > top - 1 &&
         row.top < bottom;
       return near ? { key, offset } : await place(page, listId);
