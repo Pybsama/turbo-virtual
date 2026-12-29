@@ -170,6 +170,98 @@ test("without Turbo, a row with focus on a control inside stays as it is", async
   await expect(fixture.row("row-900").locator(".t")).toHaveText("cards row-900 rev 1");
 });
 
+/**
+ * Has row-900 miss an update, as an input in it has focus. It is pinned with or without
+ * focus, as is row-902, so that focus leaving it changes no pinned rows.
+ */
+async function missUpdate(page: Page, { admin, list, row }: Fixture): Promise<void> {
+  await list.evaluate((host) => host.setAttribute("pin", ":focus-within, .kept"));
+  await goTo(page, "row-900");
+  for (const key of ["row-900", "row-902"]) {
+    await row(key).evaluate((element) => element.classList.add("kept"));
+  }
+  await row("row-900").locator("input").focus();
+  // The end of the scrolling is reported late, and renders: that would update the row too.
+  await page.waitForTimeout(300);
+  await admin("bump", { id: "row-900" });
+  await admin("bump", { id: "row-901" });
+  await list.evaluate((host: TurboVirtualListElement) => host.invalidate());
+  await expect(row("row-901").locator(".t")).toHaveText("cards row-901 rev 1");
+  await expect(row("row-900").locator(".t")).toHaveText("cards row-900 rev 0");
+}
+
+for (const [where, target] of [
+  ["out of the list", "#outside"],
+  ["to another pinned row", "#row-902"],
+] as const) {
+  test(`without Turbo, a row that stays pinned catches up when focus moves ${where}`, async ({
+    page,
+  }) => {
+    const fixture = await openWithoutTurbo(page);
+    await page.evaluate(() => {
+      const outside = document.body.appendChild(document.createElement("button"));
+      outside.id = "outside";
+    });
+    await missUpdate(page, fixture);
+    await page
+      .locator(target)
+      .evaluate((element: HTMLElement) => element.focus({ preventScroll: true }));
+    await expect(fixture.row("row-900").locator(".t")).toHaveText("cards row-900 rev 1");
+    await expect(page.locator(target)).toBeFocused();
+  });
+}
+
+test("without Turbo, a draft is kept when focus moves within its row", async ({ page }) => {
+  const fixture = await openWithoutTurbo(page);
+  const { row } = fixture;
+  await missUpdate(page, fixture);
+  const input = row("row-900").locator("input");
+  await input.fill("draft");
+  await row("row-900").locator("button").focus();
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+  await expect(input).toHaveValue("draft");
+  await expect(row("row-900").locator(".t")).toHaveText("cards row-900 rev 0");
+  await expect(row("row-900").locator("button")).toBeFocused();
+});
+
+test("without Turbo, a draft is kept when focus moves onto its row", async ({ page }) => {
+  const fixture = await openWithoutTurbo(page);
+  const { row } = fixture;
+  await missUpdate(page, fixture);
+  const input = row("row-900").locator("input");
+  await input.fill("draft");
+  // As Shift+Tab does from the first control of a row that takes focus.
+  await row("row-900").evaluate((element) => element.focus({ preventScroll: true }));
+  await expect(row("row-900")).toBeFocused();
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+  await expect(input).toHaveValue("draft");
+  await expect(row("row-900").locator(".t")).toHaveText("cards row-900 rev 0");
+  await row("row-902").evaluate((element) => element.focus({ preventScroll: true }));
+  await expect(row("row-900").locator(".t")).toHaveText("cards row-900 rev 1");
+});
+
+test("without Turbo, a draft is kept when a control of its row removes itself", async ({
+  page,
+}) => {
+  const fixture = await openWithoutTurbo(page);
+  const { row } = fixture;
+  await missUpdate(page, fixture);
+  const input = row("row-900").locator("input");
+  await input.fill("draft");
+  const button = row("row-900").locator("button");
+  await button.focus();
+  // By the time that focus arrives, nothing tells that it came from the same row.
+  await button.evaluate((element) => {
+    element.addEventListener("focusout", () => element.remove(), { once: true });
+  });
+  await row("row-900").evaluate((element) => element.focus({ preventScroll: true }));
+  await expect(row("row-900")).toBeFocused();
+  await expect(button).not.toBeAttached();
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+  await expect(input).toHaveValue("draft");
+  await expect(row("row-900").locator(".t")).toHaveText("cards row-900 rev 0");
+});
+
 test("without Turbo, a row that is itself being edited stays as it is", async ({ page }) => {
   const fixture = await openWithoutTurbo(page);
   await goTo(page, "row-900");

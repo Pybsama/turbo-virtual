@@ -83,15 +83,25 @@ export class PinnedRows {
    * @param signal - Ends all listening.
    */
   observe(signal: AbortSignal): void {
-    const { isHidden, onChange } = this.#options;
+    const { isHidden, morphs, onChange } = this.#options;
     const check = () => {
       if (!sameKeys(this.#keys, this.#read())) onChange();
     };
+    // Without a morph, focus alone can have kept a row from its update, also one that
+    // stays pinned.
+    const focusLeftRow = () => {
+      if (morphs()) check();
+      else onChange();
+    };
     this.#list.addEventListener(
       "focusin",
-      () => {
+      ({ target, relatedTarget }) => {
         this.#held = null;
-        check();
+        // Only from another row: within its own, what was typed would be lost to the update.
+        // Not known when what had focus is gone. The update then waits for the next render.
+        const from = relatedTarget && rowOf(this.#list, relatedTarget as Node);
+        if (from && from !== rowOf(this.#list, target as Node)) focusLeftRow();
+        else check();
       },
       { signal },
     );
@@ -102,7 +112,7 @@ export class PinnedRows {
         if (isHidden() && this.#keys.has(key)) this.#held = key;
         // Focus moving inside the list is judged on arrival: in between, no row has
         // it, and a row that is only passed through would be updated.
-        else if (!this.#list.contains(relatedTarget as Node | null)) check();
+        else if (!this.#list.contains(relatedTarget as Node | null)) focusLeftRow();
       },
       { signal },
     );
