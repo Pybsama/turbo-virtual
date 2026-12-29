@@ -47,10 +47,12 @@ export function captureFocus(list: HTMLElement): FocusRecord | null {
 export function restoreFocus(row: HTMLElement, record: FocusRecord, sameRow: boolean): void {
   if (sameRow) {
     const targets = focusTargets(row);
-    const kept = row.contains(record.element) ? (record.element as Focusable) : null;
+    const { element, nth } = record;
+    const kept = row.contains(element) ? (element as Focusable) : null;
+    const sameId = targets.find((target) => element.id !== "" && target.id === element.id);
     // What had focus, or what is in its place. If that no longer takes focus, as a button
     // that is now disabled, then the row or the first element in it that does.
-    focusFirst([...new Set([kept ?? targets[record.nth] ?? row, ...targets])]);
+    focusFirst([...new Set([kept ?? sameId ?? targets[nth] ?? row, ...targets])]);
   } else if (document.activeElement === record.element) {
     // Focus has left the list with its row, and stays there unless this row can hold it.
     focusFirst([row]);

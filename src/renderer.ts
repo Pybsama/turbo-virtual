@@ -2,8 +2,8 @@ import type { MorphOptions } from "@hotwired/turbo";
 import { isField } from "./focus.ts";
 import { pageTurbo } from "./page-turbo.ts";
 
-/** With an option that Turbo hands on to Idiomorph, and that its types do not declare. */
-type IdiomorphOptions = MorphOptions & { ignoreActiveValue: boolean };
+/** With options that Turbo hands on to Idiomorph, and that its types do not declare. */
+type IdiomorphOptions = MorphOptions & { ignoreActiveValue: boolean; restoreFocus: boolean };
 
 /** A row to mount and its position, in px from the top of the scroller's content. */
 export interface RenderItem {
@@ -249,6 +249,8 @@ export class Renderer {
       const active = document.activeElement;
       const options: IdiomorphOptions = {
         ignoreActiveValue: row.contains(active) && isField(active),
+        // It throws where the new control has no text selection. `PinnedRows` restores focus.
+        restoreFocus: false,
       };
       pageTurbo()!.morphElements(row, next, options);
     } else {

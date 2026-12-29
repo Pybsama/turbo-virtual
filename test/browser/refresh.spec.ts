@@ -483,6 +483,53 @@ for (const type of ["submit", "button", "reset", "image"]) {
   });
 }
 
+const replacements = {
+  "a select": `<select ${note}><option>server</option></select>`,
+  "an input without a selection": `<input ${note} type="number" value="456">`,
+  "what is no field": `<div ${note} tabindex="0">server</div>`,
+};
+for (const [name, after] of Object.entries(replacements)) {
+  test(`a focused field can become ${name}`, async ({ page }) => {
+    const markup: Markup = { field: ["row-5", `<input ${note} value="123">`] };
+    await serveMarkup(page, markup);
+    const { admin, refresh, row } = await openList(page);
+    const field = page.locator("#row-5-note");
+    await field.evaluate((element: HTMLInputElement) => {
+      element.focus();
+      element.setSelectionRange(1, 3);
+    });
+    // With a control before it that is new, so that only its id tells which one it was.
+    markup.field = ["row-5", `<button type="button">New</button>${after}`];
+    await admin("bump", { id: "row-5" });
+    await admin("bump", { id: "row-6" });
+    await refresh();
+    await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 1");
+    await expect(row("row-6").locator(".t")).toHaveText("cards row-6 rev 1");
+    await expect(field).toBeFocused();
+  });
+}
+
+test("a focused field keeps its selection when it is wrapped", async ({ page }) => {
+  const markup: Markup = { field: ["row-5", `<input ${note} value="server">`] };
+  await serveMarkup(page, markup);
+  const { admin, refresh, row } = await openList(page);
+  const field = page.locator("#row-5-note");
+  await field.evaluate((element: HTMLInputElement) => {
+    element.focus();
+    element.setSelectionRange(1, 3);
+  });
+  markup.field = ["row-5", `<p><input ${note} value="server"></p>`];
+  await admin("bump", { id: "row-5" });
+  await refresh();
+  await expect(row("row-5").locator("p input")).toBeFocused();
+  expect(
+    await field.evaluate((element: HTMLInputElement) => [
+      element.selectionStart,
+      element.selectionEnd,
+    ]),
+  ).toEqual([1, 3]);
+});
+
 test("a focused button takes its new text and attributes", async ({ page }) => {
   const markup: Markup = {};
   await serveMarkup(page, markup);
