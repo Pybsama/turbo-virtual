@@ -120,7 +120,7 @@ export class ReaderPosition {
     if (this.isAtEdge) return null;
     // A morph that has changed what is above the list has moved the rows already.
     if (Math.abs(this.#scroller.offset - this.#recordedAt) <= 1) return last;
-    return readPlace(this.#options.list, this.#scroller.top);
+    return readPlace(this.#options.list, this.#scroller);
   }
 
   /** Whether the reader is at the edge where the list opens. */
@@ -231,7 +231,7 @@ export class ReaderPosition {
   }
 
   #record(): void {
-    this.#last = readPlace(this.#options.list, this.#scroller.top);
+    this.#last = readPlace(this.#options.list, this.#scroller);
     this.#recordedAt = this.#scroller.offset;
   }
 
@@ -275,7 +275,8 @@ export class ReaderPosition {
     const pending = this.#pending;
     const row = pending && rows.get(pending.key);
     if (!pending || !row || this.#options.isPlaceholder(row)) return 0;
-    const delta = row.getBoundingClientRect().top - scrollerTop + pending.offset;
+    const delta =
+      (row.getBoundingClientRect().top - scrollerTop) / this.#scroller.zoom + pending.offset;
     if (Math.abs(delta) > TOLERANCE) return delta;
     if (!loading) this.#pending = null;
     return 0;
@@ -298,7 +299,7 @@ export class ReaderPosition {
   /** Px that `row` has to sit above the top of the viewport, for a reveal aligned so. */
   #revealOffset(align: RevealAlign, row: HTMLElement): number {
     if (align === "start") return 0;
-    const spare = this.#scroller.height - row.getBoundingClientRect().height;
+    const spare = this.#scroller.height - row.getBoundingClientRect().height / this.#scroller.zoom;
     if (align === "end") return -spare;
     // Fails to compile when there is another alignment to tell apart.
     align satisfies "center";
