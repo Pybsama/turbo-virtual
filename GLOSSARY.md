@@ -17,7 +17,7 @@ A temporary element mounted in place of a row whose server HTML has not loaded y
 _Avoid_: Skeleton, stub
 
 **RowWindow**:
-The virtualized window of rows near the viewport, including overscan, measured row heights, and scroll-offset adjustment as heights change.
+The virtualized window of rows near the viewport, including overscan, measured row heights, layout observation, and scroll-offset adjustment as heights change.
 _Avoid_: Virtualizer, window (shadows global `Window`)
 
 **Scroller**:

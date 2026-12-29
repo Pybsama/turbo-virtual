@@ -1,7 +1,6 @@
 import { reportLoadError } from "./events.ts";
 import { HttpPageSource } from "./http-page-source.ts";
 import { KeyList } from "./key-list.ts";
-import { observeLayout } from "./observe-layout.ts";
 import type { Page, PageRequest, PageSource } from "./page-loader.ts";
 import { PinnedRows } from "./pinned-rows.ts";
 import type { Place } from "./place.ts";
@@ -139,7 +138,6 @@ export class TurboVirtualListElement extends HTMLElement {
     if (!this.#running || !this.#keys.has(key)) return Promise.resolve(null);
     const revealed = this.#position.reveal(key, options);
     this.#window.render();
-    if (this.#window.isHidden) this.#renderWhenShown(this.#running.signal);
     return revealed;
   }
 
@@ -286,17 +284,14 @@ export class TurboVirtualListElement extends HTMLElement {
       onError: (offset, error) => reportLoadError(this, { offset, error }),
     });
     this.#window = new RowWindow({
+      host: this,
       scroller,
       list,
       keys: () => this.#keys,
       estimate: () => this.#number("estimate", 88),
       opensAtEnd: () => this.#opensAtEnd,
-      returnsToStart: () => this.#returnsToStart,
-      consumeReturnsToStart: () => {
-        this.#returnsToStart = false;
-      },
+      returnsToStart: this.#returnsToStart,
       reserve: (total) => renderer.reserve(total),
-      isPlaceholder: (row) => renderer.isPlaceholder(row),
       signal,
       delegate: {
         mount: (items, total, margin) => {
@@ -309,7 +304,11 @@ export class TurboVirtualListElement extends HTMLElement {
           );
           this.#pages.evicted(removed);
           this.#warnOfMargins(rows);
-          return { rows, holdPlace: this.#position.isSeeking };
+          const measure: HTMLElement[] = [];
+          for (const row of rows.values()) {
+            if (!renderer.isPlaceholder(row)) measure.push(row);
+          }
+          return { rows, measure, holdPlace: this.#position.isSeeking };
         },
         settled: (items, rows) => {
           this.#pages.want(items.map((item) => item.index));
@@ -363,8 +362,7 @@ export class TurboVirtualListElement extends HTMLElement {
       );
     }
     this.#warnOfInline();
-    this.#layoutChanged();
-    observeLayout(this, scroller, list, () => this.#layoutChanged(), signal);
+    this.#window.start();
     this.#pins.observe(signal);
   }
 
@@ -384,6 +382,7 @@ export class TurboVirtualListElement extends HTMLElement {
     // Read before aborting: aborting closes RowWindow, after which isAtEdge only
     // answers its last recorded value.
     this.#wasAtEdge = this.#position.isAtEdge;
+    this.#returnsToStart &&= !this.#window.isOpen;
     this.#running.abort();
     this.#running = null;
     this.#position.release();
@@ -515,23 +514,6 @@ export class TurboVirtualListElement extends HTMLElement {
   #number(attribute: string, fallback: number): number {
     const value = Number.parseInt(this.getAttribute(attribute) ?? "", 10);
     return value > 0 ? value : fallback;
-  }
-
-  #layoutChanged(): void {
-    if (this.#window.isOpen) this.#window.render();
-    // Without a height there is no window to work out, nor an offset to open at.
-    else if (!this.#window.isHidden) this.#window.open();
-  }
-
-  /** For a list hidden so briefly that no observer of its size takes note. */
-  #renderWhenShown(signal: AbortSignal): void {
-    // Its first report comes as soon as there is a size.
-    const shown = new ResizeObserver(() => {
-      shown.disconnect();
-      this.#layoutChanged();
-    });
-    this.#scroller.observeSize(shown);
-    signal.addEventListener("abort", () => shown.disconnect());
   }
 
   /** Takes over the server's rows. The caller renders. */
