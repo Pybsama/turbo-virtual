@@ -720,6 +720,82 @@ test("focus waits for a neighbor that is not mounted", async ({ page }) => {
   await expectPlace(page, key, offset);
 });
 
+test("a neighbor is let go of when its list is hidden and refreshed again", async ({ page }) => {
+  const fixture = await setUp(page, {});
+  const { admin, list, row } = fixture;
+  const { key } = await wheelAway(page);
+  // So that the neighbor is a row that has not been loaded yet.
+  for (let n = 265; n <= 700; n++) await admin("remove", { id: `row-${n}` });
+  await admin("hold");
+  await fixture.refresh();
+  // Mounted out of view, to take the focus once its content is there.
+  await expect.poll(() => mountedKeys(page)).toContain("row-701");
+  const { keys, version } = await admin("bump", { id: key });
+  await list.evaluate(
+    async (host, [keys, version]) => {
+      const frames = async () => {
+        for (let n = 0; n < 3; n++) await new Promise(requestAnimationFrame);
+      };
+      host.style.display = "none";
+      await frames();
+      host.setAttribute("keys", keys);
+      host.setAttribute("version", version);
+      await frames();
+      host.style.display = "";
+    },
+    [keys.join(" "), version] as const,
+  );
+  await admin("release");
+  await expect(row(key).locator(".t")).toHaveText(`cards ${key} rev 1`);
+  await expect.poll(() => mountedKeys(page)).not.toContain("row-701");
+});
+
+for (const [name, leaves] of [
+  ["is hidden", false],
+  ["is hidden and focus leaves it", true],
+] as const) {
+  test(`an editor stays when its list ${name} as a refresh begins, and refreshes again`, async ({
+    page,
+  }) => {
+    const fixture = await setUp(page, {});
+    const { admin, list, row } = fixture;
+    await input(fixture).focus();
+    await input(fixture).evaluate((element) => Object.assign(element, { original: true }));
+    await page.evaluate(() => {
+      document.body.appendChild(document.createElement("button")).id = "outside";
+    });
+    const refreshHidden = async () => {
+      await admin("bump", { id: "row-266" });
+      const { keys, version } = await admin("bump", { id: "row-265" });
+      await list.evaluate(
+        (host, [keys, version, leaves]) => {
+          host.setAttribute("keys", keys);
+          host.setAttribute("version", version);
+          host.style.display = "none";
+          // Before the new keys are applied.
+          if (leaves) document.getElementById("outside")!.focus();
+        },
+        [keys.join(" "), version, leaves] as const,
+      );
+    };
+    await refreshHidden();
+    // Not every browser takes focus from what is hidden.
+    await page.waitForTimeout(300);
+    await refreshHidden();
+    await list.evaluate((host) => {
+      host.style.display = "";
+    });
+    await expect(row("row-266").locator(".t")).toHaveText("cards row-266 rev 2");
+    await expect(input(fixture)).toHaveValue("draft");
+    await list.evaluate((host) => {
+      host.scrollTop += 60_000;
+    });
+    await expect(row("row-266")).not.toBeAttached();
+    await expect(input(fixture)).toHaveValue("draft");
+    expect(await input(fixture).evaluate((element) => "original" in element)).toBe(true);
+  });
+}
+
 const neighbors: Record<string, { focusableRows: boolean; first: string; focused: string }> = {
   "its first control": { focusableRows: false, first: "", focused: "input" },
   "its first control that takes focus": {

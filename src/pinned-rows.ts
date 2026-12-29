@@ -164,6 +164,10 @@ export class PinnedRows {
    * changed, with the row that is in the new list. Null drops what was on its way.
    */
   carry(focus: PendingFocus | null): void {
+    // Held to take the focus that was on its way, and still to load. Any other row that is
+    // held can have a draft in it.
+    const held = [...this.#list.children].find((row) => keyOf(row) === this.#held);
+    if (!held || this.#options.isPlaceholder(held)) this.#held = null;
     this.#focus = focus;
     // Moving a row can blur it, and once unpinned it would be updated.
     if (focus && this.#keys.has(focus.key)) this.#held = focus.key;
