@@ -183,6 +183,8 @@ export interface Markup {
   noButton?: string;
   /** Id of a row, and the HTML that the server gives it in place of its input. */
   field?: [key: string, html: string];
+  /** Id of a row, and the tag that the server gives it in place of `li`. */
+  rowTag?: [key: string, tag: string];
   /** Id of a row that the server has in a second list, `#other`, which comes after the first. */
   moved?: string;
 }
@@ -218,6 +220,13 @@ export async function serveMarkup(page: Page, markup: Markup): Promise<void> {
         body = body.replace(
           new RegExp(`(<li id="${key}"[^]*?)<input aria-label="note">`),
           (_, before: string) => before + html,
+        );
+      }
+      if (markup.rowTag) {
+        const [key, tag] = markup.rowTag;
+        body = body.replace(
+          new RegExp(`<li (id="${key}"[^]*?)</li>`),
+          (_, row: string) => `<${tag} ${row}</${tag}>`,
         );
       }
       if (markup.srcParameter) {

@@ -100,7 +100,9 @@ export class Renderer {
           row.remove();
           row = undefined;
         } else if (!skipUpdate(item.key)) {
-          this.#update(row, content);
+          const updated = this.#update(row, content);
+          if (cursor === row) cursor = updated;
+          row = updated;
         } else if (!this.#html.has(row)) {
           // From the server's markup, and about to carry our traces.
           this.#html.set(row, row.outerHTML);
@@ -235,11 +237,11 @@ export class Renderer {
     return pageTurbo()?.morphElements !== undefined;
   }
 
-  #update(row: HTMLElement, html: string): void {
+  #update(row: HTMLElement, html: string): HTMLElement {
     // A row the server rendered inline has no record yet, nor any trace of ours.
     const current = this.#html.get(row) ?? row.outerHTML;
     this.#html.set(row, html);
-    if (current === html) return;
+    if (current === html) return row;
     const next = buildRow(html);
     if (this.morphs) {
       // Turbo hands the options on to Idiomorph, which then leaves the value of the active
@@ -252,10 +254,26 @@ export class Renderer {
         // It throws where the new control has no text selection. `PinnedRows` restores focus.
         restoreFocus: false,
       };
+      // By the tag: a morph keeps the element only when that is the same.
+      const isReplaced = row.localName !== next.localName;
       pageTurbo()!.morphElements(row, next, options);
+      if (isReplaced) return this.#replacementOf(row, html);
     } else {
       row.replaceChildren(...next.childNodes);
     }
+    return row;
+  }
+
+  /** The row that a morph has put in the place of `row`, or `row` when it has not. */
+  #replacementOf(row: HTMLElement, html: string): HTMLElement {
+    const replacement = this.#rows().find((other) => other !== row && other.id === row.id);
+    if (!replacement) return row;
+    // Still there when a listener has canceled its morph. By then the morph has moved
+    // what has an id in it to the new row.
+    row.remove();
+    this.#html.set(replacement, html);
+    this.#rowTag = replacement.localName;
+    return replacement;
   }
 
   #place(row: HTMLElement, before: Element | null): void {
