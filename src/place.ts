@@ -8,8 +8,12 @@ export interface Place {
   offset: number;
 }
 
-/** Scrollers round to whole pixels, which leaves up to half of one. */
-export const TOLERANCE = 0.5;
+/**
+ * Scrollers round to whole pixels, which leaves up to half of one. A little more, as a sum of
+ * heights can be off in its last digits: at an exact half, two ways to work out where a row
+ * ends would then disagree about whether it is in view.
+ */
+export const TOLERANCE = 0.501;
 
 /** Reads the top visible row from the DOM, placeholders included. */
 export function readPlace(list: HTMLElement, scroller: Scroller): Place | null {

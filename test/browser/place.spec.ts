@@ -1052,6 +1052,40 @@ test("a row that ends a fraction below the edge counts as above it on a zoomed p
   await expect.poll(async () => Math.abs(await distance())).toBeLessThanOrEqual(2);
 });
 
+test("a row that ends half a pixel below the edge counts as above it at any zoom", async ({
+  page,
+  browserName,
+}) => {
+  // Its heights have other fractions, with which the row ends further down, in view.
+  test.skip(browserName === "firefox", "Firefox does not have the row end at half a pixel");
+  await zoomPages(page, 1.5);
+  const { list } = await openList(page);
+  // 96.625 px on the screen. In px of the list that has no exact number, and six of them add
+  // up to a little more than the 386.5 they are.
+  await page.addStyleTag({ content: "#rows > li { height: 64.4167px }" });
+  const rowAt = (index: number) => page.locator(`#rows > li[data-index="${index}"]`);
+  await expect.poll(async () => (await rowAt(6).boundingBox())?.height).toBeCloseTo(96.625, 1);
+  await list.evaluate(async (host) => {
+    const frames = async () => {
+      for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+    };
+    // The element hears of the new heights first.
+    await frames();
+    const row = host.querySelector('#rows > [data-index="6"]')!;
+    const below = (row.getBoundingClientRect().top - host.getBoundingClientRect().top) / 1.5;
+    host.scrollTop = Math.floor(host.scrollTop + below);
+    await frames();
+  });
+  const distance = async () => (await rowAt(6).boundingBox())!.y - (await list.boundingBox())!.y;
+  const before = await distance();
+  expect(before).toBeCloseTo(0.75, 2);
+  await rowAt(5).evaluate((element) => {
+    element.style.height = "264.4167px";
+  });
+  await expect.poll(async () => (await rowAt(5).boundingBox())?.height).toBeCloseTo(396.625, 1);
+  await expect.poll(async () => Math.abs((await distance()) - before)).toBeLessThanOrEqual(2);
+});
+
 test("the first row in view stays when a row at the edge grows after a reveal @pixel-ratio", async ({
   page,
 }) => {
