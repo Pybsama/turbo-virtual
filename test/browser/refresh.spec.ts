@@ -24,6 +24,8 @@ declare global {
     morphed: string[];
     /** How many `focus` and `blur` events there have been. */
     focusEvents: number;
+    /** What had focus in the first microtask after each morph of a row began. */
+    probed: { inRow: boolean; disabled: boolean }[];
   }
 }
 
@@ -691,6 +693,62 @@ test("focus that has moved on is not taken back", async ({ page }) => {
   await expect(row("row-701")).not.toBeAttached();
 });
 
+test("a row that waited for focus is let go when focus has left the list", async ({ page }) => {
+  const fixture = await setUp(page, {});
+  const { admin, row } = fixture;
+  await wheelAway(page);
+  await admin("remove", { id: "row-265" });
+  // So that the neighbor has to be fetched.
+  for (let n = 266; n <= 700; n++) await admin("remove", { id: `row-${n}` });
+  await admin("hold");
+  await fixture.refresh();
+  await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
+  await page.evaluate(() => {
+    const outside = document.body.appendChild(document.createElement("button"));
+    outside.focus({ preventScroll: true });
+  });
+  await admin("release");
+  await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+  await expect(row("row-701")).not.toBeAttached();
+});
+
+test("focus that has moved on to a pinned row is kept in it", async ({ page }) => {
+  const markup: Markup = {};
+  await serveMarkup(page, markup);
+  const fixture = await openList(page);
+  const { admin, list, row } = fixture;
+  // Pinned before it has focus, so that focus coming to it changes no pinned rows.
+  await list.evaluate((host) => {
+    host.setAttribute("pin", ":focus-within, .kept");
+    // The page that the refresh brings does not have it.
+    host.addEventListener("turbo:before-morph-attribute", (event) => {
+      const { attributeName } = (event as CustomEvent<{ attributeName: string }>).detail;
+      if (event.target === host && attributeName === "pin") event.preventDefault();
+    });
+  });
+  // Wholly in view, so that focus on its button scrolls nothing, and no render comes of it.
+  await goTo(page, "row-264");
+  await row("row-264").evaluate((element) => element.classList.add("kept"));
+  await row("row-265").focus();
+  await admin("remove", { id: "row-265" });
+  // So that the neighbor is in view, and has to be fetched.
+  for (let n = 266; n <= 700; n++) await admin("remove", { id: `row-${n}` });
+  // Its new content comes with the rows that the refresh has fetched again.
+  markup.noButton = "row-264";
+  await admin("bump", { id: "row-264" });
+  await admin("hold");
+  await fixture.refresh();
+  await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
+  await row("row-264").locator("button").focus();
+  await admin("release");
+  await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+  await expect(row("row-264").locator("button")).not.toBeAttached();
+  await expect(row("row-701")).toBeAttached();
+  expect(await row("row-264").evaluate((element) => element.contains(document.activeElement))).toBe(
+    true,
+  );
+});
+
 test("without a morph, a row with focus inside it waits for its new content", async ({ page }) => {
   const { admin, refresh, row } = await openList(page);
   await page.evaluate(() => {
@@ -738,6 +796,90 @@ for (const [attribute, how] of lostControls) {
     await expect(row("row-5")).toBeFocused();
   });
 }
+
+/** Notes what has focus in the first microtask after a morph of the row `key` begins. */
+async function probeFocus(page: Page, key: string): Promise<void> {
+  await page.evaluate((key) => {
+    window.probed = [];
+    const turbo = window.Turbo;
+    const probing: typeof turbo.morphElements = (current, ...rest) => {
+      if (current.id === key) {
+        queueMicrotask(() => {
+          const active = document.activeElement;
+          window.probed.push({
+            inRow: current.contains(active),
+            disabled: active?.matches(":disabled") ?? false,
+          });
+        });
+      }
+      turbo.morphElements(current, ...rest);
+    };
+    Object.assign(window, { Turbo: { ...turbo, morphElements: probing } });
+  }, key);
+}
+
+const takenControls: Record<string, Markup> = {
+  removed: { noButton: "row-5" },
+  disabled: { button: ["row-5", "disabled"] },
+};
+for (const [how, change] of Object.entries(takenControls)) {
+  test(`an update that leaves the focused control ${how} hands focus on in its row`, async ({
+    page,
+  }) => {
+    const markup: Markup = { focusableRows: false };
+    await serveMarkup(page, markup);
+    const { list, row } = await openList(page);
+    await row("row-5").locator("button").focus();
+    await probeFocus(page, "row-5");
+    Object.assign(markup, change);
+    await list.evaluate((host: TurboVirtualListElement) => host.invalidate("row-5"));
+    await expect.poll(() => page.evaluate(() => window.probed)).toHaveLength(1);
+    expect(await page.evaluate(() => window.probed)).toEqual([{ inRow: true, disabled: false }]);
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+    await expect(row("row-5").locator("input")).toBeFocused();
+  });
+}
+
+test("an update that removes the only control of a row leaves focus to the browser", async ({
+  page,
+}) => {
+  const markup: Markup = { focusableRows: false };
+  await serveMarkup(page, markup);
+  const { list, row } = await openList(page);
+  await row("row-5").locator("button").focus();
+  Object.assign(markup, { noButton: "row-5", field: ["row-5", "<i>none</i>"] });
+  await list.evaluate((host: TurboVirtualListElement) => host.invalidate("row-5"));
+  await expect(row("row-5").locator("i")).toHaveText("none");
+  expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("BODY");
+});
+
+test("a listener that refuses focus is offered it once in a refresh", async ({ page }) => {
+  const markup: Markup = { focusableRows: false };
+  await serveMarkup(page, markup);
+  const { list, refresh, row } = await openList(page);
+  // Focus keeps no row mounted here, so the refresh does not hold the row.
+  await list.evaluate((host) => {
+    host.setAttribute("pin", "[data-keep]");
+    host.addEventListener("turbo:before-morph-attribute", (event) => {
+      if ((event as CustomEvent<{ attributeName: string }>).detail.attributeName === "pin") {
+        event.preventDefault();
+      }
+    });
+  });
+  await row("row-5").locator("button").focus();
+  await handFocusBack(page, "row-5");
+  markup.noButton = "row-5";
+  await refresh();
+  await expect(row("row-5").locator("button")).not.toBeAttached();
+  await expect.poll(() => page.evaluate(() => window.handedBack)).toBe(1);
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+  expect(await page.evaluate(() => window.handedBack)).toBe(1);
+  expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("BODY");
+});
 
 test("writing to the place that the element answers does not move the reader", async ({ page }) => {
   const fixture = await openList(page);

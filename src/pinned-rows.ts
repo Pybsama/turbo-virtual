@@ -111,6 +111,26 @@ export class PinnedRows {
     signal.addEventListener("abort", () => attributes.disconnect());
   }
 
+  /**
+   * Runs the pass that updates the rows, and puts focus back in its row when the pass
+   * took it: by removing what had it, or by leaving it unable to keep focus.
+   */
+  updating<T extends { rows: ReadonlyMap<string, HTMLElement> }>(update: () => T): T {
+    const captured = captureFocus(this.#list);
+    // Focus has gone elsewhere in the list: what a refresh carries is no longer wanted,
+    // and this pass can take the focus there is. Gone out of the list, `afterRender` sees to it.
+    if (captured && captured.element !== this.#focus?.record.element) this.#focus = null;
+    // Focus that a refresh carries is brought back after the render, by `afterRender`.
+    const record = this.#focus ? null : captured;
+    const result = update();
+    if (!record) return result;
+    // Elsewhere by now: a listener has moved it, and there it stays.
+    if (hasMovedOn(record)) return result;
+    const row = result.rows.get(record.key);
+    if (row && !this.#options.isPlaceholder(row)) restoreFocus(row, record, true);
+    return result;
+  }
+
   /** Focuses `row` for a reveal, or the first element in it that takes focus when it cannot. */
   focus(row: HTMLElement): void {
     focusRow(row);
@@ -141,20 +161,19 @@ export class PinnedRows {
     const { isPlaceholder, isUnavailable, onChange } = this.#options;
     const { key, record } = this.#focus;
     const row = rows.get(key);
-    const active = document.activeElement;
-    const hasMovedOn = active !== null && active !== document.body && active !== record.element;
-    if (!hasMovedOn && !row) {
+    const movedOn = hasMovedOn(record);
+    if (!movedOn && !row) {
       if (this.#held === key) return;
       this.#held = key;
       onChange();
       return;
     }
     const isReady = row !== undefined && !isPlaceholder(row);
-    if (!hasMovedOn && !isReady && !isUnavailable(key)) return;
+    if (!movedOn && !isReady && !isUnavailable(key)) return;
 
     this.#focus = null;
     this.#held = null;
-    if (!hasMovedOn && isReady) restoreFocus(row, record, key === record.key);
+    if (!movedOn && isReady) restoreFocus(row, record, key === record.key);
     onChange();
   }
 
@@ -163,6 +182,12 @@ export class PinnedRows {
     if (this.#held !== null) keys.add(this.#held);
     return keys;
   }
+}
+
+/** Whether focus is on something other than what `record` was taken from, and not lost. */
+function hasMovedOn(record: FocusRecord): boolean {
+  const active = document.activeElement;
+  return active !== null && active !== document.body && active !== record.element;
 }
 
 /** Keys of the rows of `list` that match `selector`. */

@@ -179,6 +179,8 @@ export interface Markup {
   srcParameter?: string;
   /** Whether rows can take focus, and not only the input and the button in each. Default true. */
   focusableRows?: boolean;
+  /** Id of a row that the server sends without its button. */
+  noButton?: string;
   /** Id of a row, and the HTML that the server gives it in place of its input. */
   field?: [key: string, html: string];
   /** Id of a row that the server has in a second list, `#other`, which comes after the first. */
@@ -203,6 +205,12 @@ export async function serveMarkup(page: Page, markup: Markup): Promise<void> {
         body = body.replace(
           new RegExp(`(<li id="${key}"[^]*?<button [^>]*>)Menu`),
           (_, before: string) => before + text,
+        );
+      }
+      if (markup.noButton) {
+        body = body.replace(
+          new RegExp(`(<li id="${markup.noButton}"[^]*?) <button type="button">Menu</button>`),
+          (_, before: string) => before,
         );
       }
       if (markup.field) {

@@ -295,12 +295,14 @@ export class TurboVirtualListElement extends HTMLElement {
       signal,
       delegate: {
         mount: (items, total, margin) => {
-          const { rows, removed } = renderer.render(
-            items,
-            total,
-            margin,
-            (key) => this.#pages.get(key),
-            (key) => this.#pins.staysAsIs(key),
+          const { rows, removed } = this.#pins.updating(() =>
+            renderer.render(
+              items,
+              total,
+              margin,
+              (key) => this.#pages.get(key),
+              (key) => this.#pins.staysAsIs(key),
+            ),
           );
           this.#pages.evicted(removed);
           this.#warnOfMargins(rows);
