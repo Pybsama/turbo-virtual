@@ -486,6 +486,42 @@ test("a focused button takes its new text and attributes", async ({ page }) => {
   expect(await page.evaluate(() => window.focusEvents)).toBe(0);
 });
 
+for (const [where, target] of [
+  ["within its row", "#row-5 button"],
+  ["to another row", "#row-7 input"],
+] as const) {
+  test(`a row is let go of when focus moves ${where} as a refresh begins`, async ({ page }) => {
+    const { admin, list, row } = await openList(page);
+    await row("row-5").locator("input").focus();
+    const update = async () => {
+      await admin("bump", { id: "row-6" });
+      return admin("bump", { id: "row-5" });
+    };
+    let { keys, version } = await update();
+    await list.evaluate(
+      (host, [keys, version, target]) => {
+        host.setAttribute("keys", keys);
+        host.setAttribute("version", version);
+        document.querySelector<HTMLElement>(target)!.focus();
+      },
+      [keys.join(" "), version, target] as const,
+    );
+    await expect(row("row-6").locator(".t")).toHaveText("cards row-6 rev 1");
+    await expect(page.locator(target)).toBeFocused();
+    await page.locator(target).evaluate((element: HTMLElement) => element.blur());
+    ({ keys, version } = await update());
+    await list.evaluate(
+      (host, [keys, version]) => {
+        host.setAttribute("keys", keys);
+        host.setAttribute("version", version);
+      },
+      [keys.join(" "), version] as const,
+    );
+    await expect(row("row-6").locator(".t")).toHaveText("cards row-6 rev 2");
+    await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 2");
+  });
+}
+
 test("a field with focus in another row does not hold back a button", async ({ page }) => {
   const markup: Markup = {};
   await serveMarkup(page, markup);

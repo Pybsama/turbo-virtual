@@ -129,7 +129,11 @@ export class PinnedRows {
     const captured = captureFocus(this.#list);
     // Focus has gone elsewhere in the list: what a refresh carries is no longer wanted,
     // and this pass can take the focus there is. Gone out of the list, `afterRender` sees to it.
-    if (captured && captured.element !== this.#focus?.record.element) this.#focus = null;
+    if (captured && captured.element !== this.#focus?.record.element) {
+      // Its row was held for it, and nothing else would let go of the row.
+      if (this.#focus && this.#held === this.#focus.key) this.#held = null;
+      this.#focus = null;
+    }
     // Focus that a refresh carries is brought back after the render, by `afterRender`.
     const record = this.#focus ? null : captured;
     const result = update();
