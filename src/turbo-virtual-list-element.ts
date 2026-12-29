@@ -304,7 +304,10 @@ export class TurboVirtualListElement extends HTMLElement {
           );
           this.#pages.evicted(removed);
           this.#warnOfMargins(rows);
-          const measure = [...rows.values()].filter((row) => !renderer.isPlaceholder(row));
+          const measure: HTMLElement[] = [];
+          for (const row of rows.values()) {
+            if (!renderer.isPlaceholder(row)) measure.push(row);
+          }
           return { rows, measure, holdPlace: this.#position.isSeeking };
         },
         settled: (items, rows) => {
