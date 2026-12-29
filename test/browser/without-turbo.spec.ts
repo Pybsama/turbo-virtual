@@ -245,6 +245,8 @@ test("without Turbo, a draft is kept when a control of its row removes itself", 
 }) => {
   const fixture = await openWithoutTurbo(page);
   const { row } = fixture;
+  // Out of the flow: a row whose height changes is measured, and that renders too.
+  await page.addStyleTag({ content: "#rows button { position: absolute }" });
   await missUpdate(page, fixture);
   const input = row("row-900").locator("input");
   await input.fill("draft");
