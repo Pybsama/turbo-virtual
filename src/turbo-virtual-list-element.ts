@@ -1,4 +1,3 @@
-import { defaultRangeExtractor, Virtualizer, type Range } from "@tanstack/virtual-core";
 import { reportLoadError } from "./events.ts";
 import { HttpPageSource } from "./http-page-source.ts";
 import { KeyList } from "./key-list.ts";
@@ -10,13 +9,12 @@ import { ReaderPosition } from "./reader-position.ts";
 import { Refresh } from "./refresh.ts";
 import { parseRow, Renderer } from "./renderer.ts";
 import type { RevealOptions } from "./reveal.ts";
-import { RowHeights } from "./row-height.ts";
 import { RowPages } from "./row-pages.ts";
-import { type ListOptions, type ListVirtualizer, Scroller } from "./scroller.ts";
+import { RowWindow } from "./row-window.ts";
+import { Scroller } from "./scroller.ts";
 import { StaleList } from "./stale-list.ts";
 import { connectTurbo } from "./turbo-adapter.ts";
 
-const OVERSCAN = 5;
 const DEFAULT_PIN = ":focus-within, [data-turbo-virtual-pin]";
 
 /**
@@ -57,17 +55,12 @@ export class TurboVirtualListElement extends HTMLElement {
   #pages!: RowPages;
   #pins!: PinnedRows;
   #position!: ReaderPosition;
+  #window!: RowWindow;
   #refresh!: Refresh;
   #staleList!: StaleList;
   #keys = new KeyList();
   /** Aborted by #stop; null while the element leaves its markup alone. */
   #running: AbortController | null = null;
-  #heights!: RowHeights;
-  /** Null until the scroller has a height. */
-  #virtualizer: ListVirtualizer | null = null;
-
-  #rendering = false;
-  #renderAgain = false;
 
   #connected = false;
   #updateQueued = false;
@@ -75,6 +68,8 @@ export class TurboVirtualListElement extends HTMLElement {
   #src: string | null = null;
   /** Whether to open at the start of the list, and not where the scroller is. */
   #returnsToStart = false;
+  /** Whether the reader was at the opening edge when the previous run stopped. */
+  #wasAtEdge = true;
   #hasWarnedOfInline = false;
   #hasWarnedOfReplacedList = false;
   #hasWarnedOfMargins = false;
@@ -97,7 +92,7 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#customSource = source;
     if (!this.#running) return;
     this.#pages.sourceChanged();
-    this.#render();
+    this.#window.render();
   }
 
   /** The reader's place as last recorded. A copy: the element goes on using its own. */
@@ -143,8 +138,8 @@ export class TurboVirtualListElement extends HTMLElement {
   reveal(key: string, options: RevealOptions = {}): Promise<HTMLElement | null> {
     if (!this.#running || !this.#keys.has(key)) return Promise.resolve(null);
     const revealed = this.#position.reveal(key, options);
-    this.#render();
-    if (this.#position.isHidden) this.#renderWhenShown(this.#running.signal);
+    this.#window.render();
+    if (this.#window.isHidden) this.#renderWhenShown(this.#running.signal);
     return revealed;
   }
 
@@ -155,7 +150,7 @@ export class TurboVirtualListElement extends HTMLElement {
   retry(): void {
     if (!this.#running) return;
     this.#pages.retry();
-    this.#render();
+    this.#window.render();
   }
 
   /**
@@ -170,7 +165,7 @@ export class TurboVirtualListElement extends HTMLElement {
     if (!this.#running) return;
     if (key === undefined) this.#pages.invalidateAll();
     else this.#pages.invalidate(key);
-    this.#render();
+    this.#window.render();
   }
 
   connectedCallback(): void {
@@ -237,7 +232,7 @@ export class TurboVirtualListElement extends HTMLElement {
       }
       this.#pins.selector = attributes.pin;
       if (this.#refresh.isUnderWay) this.#applyRefresh(attributes);
-      this.#render();
+      this.#window.render();
     });
   }
 
@@ -267,10 +262,10 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#renderer = renderer;
     this.#keys = keys;
     this.#pins = new PinnedRows(list, pin, {
-      isHidden: () => this.#position.isHidden,
+      isHidden: () => this.#window.isHidden,
       isPlaceholder: (row) => renderer.isPlaceholder(row),
       isUnavailable: (key) => this.#pages.unavailable(key),
-      onChange: () => this.#render(),
+      onChange: () => this.#window.render(),
     });
     this.#httpSource = src;
     this.#running = new AbortController();
@@ -286,11 +281,49 @@ export class TurboVirtualListElement extends HTMLElement {
       pageSize: this.#number("page-size", 32),
       keys,
       version,
-      onChange: () => this.#render(),
+      onChange: () => this.#window.render(),
       onStale: (reason) => staleList.found({ reason }),
       onError: (offset, error) => reportLoadError(this, { offset, error }),
     });
+    this.#window = new RowWindow({
+      scroller,
+      list,
+      keys: () => this.#keys,
+      estimate: () => this.#number("estimate", 88),
+      opensAtEnd: () => this.#opensAtEnd,
+      returnsToStart: () => this.#returnsToStart,
+      consumeReturnsToStart: () => {
+        this.#returnsToStart = false;
+      },
+      reserve: (total) => renderer.reserve(total),
+      isPlaceholder: (row) => renderer.isPlaceholder(row),
+      signal,
+      delegate: {
+        mount: (items, total, margin) => {
+          const { rows, removed } = renderer.render(
+            items,
+            total,
+            margin,
+            (key) => this.#pages.get(key),
+            (key) => this.#pins.staysAsIs(key),
+          );
+          this.#pages.evicted(removed);
+          this.#warnOfMargins(rows);
+          return { rows, holdPlace: this.#position.isSeeking };
+        },
+        settled: (items, rows) => {
+          this.#pages.want(items.map((item) => item.index));
+          this.#position.afterRender(rows);
+          this.#pins.afterRender(rows);
+        },
+        updatePins: () => this.#pins.update(),
+        pinnedKeys: () => this.#pins.staysMounted,
+        onScroll: (notice) => this.#position.onScroll(notice),
+        onHidden: () => this.#position.settleHopeless(),
+      },
+    });
     this.#position = new ReaderPosition({
+      window: this.#window,
       scroller,
       list,
       opensAtEnd: () => this.#opensAtEnd,
@@ -330,8 +363,8 @@ export class TurboVirtualListElement extends HTMLElement {
       );
     }
     this.#warnOfInline();
-    this.#layoutChanged(signal);
-    observeLayout(this, scroller, list, () => this.#layoutChanged(signal), signal);
+    this.#layoutChanged();
+    observeLayout(this, scroller, list, () => this.#layoutChanged(), signal);
     this.#pins.observe(signal);
   }
 
@@ -348,17 +381,19 @@ export class TurboVirtualListElement extends HTMLElement {
 
   #stop(): void {
     if (!this.#running) return;
+    // Read before aborting: aborting closes RowWindow, after which isAtEdge only
+    // answers its last recorded value.
+    this.#wasAtEdge = this.#position.isAtEdge;
     this.#running.abort();
     this.#running = null;
     this.#position.release();
-    this.#virtualizer = null;
     this.#pages.reset();
   }
 
   /** Takes the rows of another `src` out, and puts in those that a morph brought for this one. */
   #dropOldList(): void {
     // A reader who has not come to the list yet, or has just begun it, is not moved.
-    this.#returnsToStart ||= !this.#position.isAtEdge;
+    this.#returnsToStart ||= !this.#wasAtEdge;
     this.#renderer.clear();
     // Without what holds no element, which `Refresh.apply` leaves out as well.
     this.#list.replaceChildren(...this.#refresh.rows.flatMap((html) => parseRow(html) ?? []));
@@ -482,10 +517,10 @@ export class TurboVirtualListElement extends HTMLElement {
     return value > 0 ? value : fallback;
   }
 
-  #layoutChanged(signal: AbortSignal): void {
-    if (this.#virtualizer) this.#render();
+  #layoutChanged(): void {
+    if (this.#window.isOpen) this.#window.render();
     // Without a height there is no window to work out, nor an offset to open at.
-    else if (!this.#position.isHidden) this.#open(signal);
+    else if (!this.#window.isHidden) this.#window.open();
   }
 
   /** For a list hidden so briefly that no observer of its size takes note. */
@@ -493,171 +528,22 @@ export class TurboVirtualListElement extends HTMLElement {
     // Its first report comes as soon as there is a size.
     const shown = new ResizeObserver(() => {
       shown.disconnect();
-      this.#layoutChanged(signal);
+      this.#layoutChanged();
     });
     this.#scroller.observeSize(shown);
     signal.addEventListener("abort", () => shown.disconnect());
   }
 
-  #open(signal: AbortSignal): void {
-    const heights = (this.#heights = new RowHeights(() => this.#position.edge));
-    const virtualizer: ListVirtualizer = new Virtualizer({
-      ...this.#options(),
-      ...this.#opening(),
-    });
-    if (this.#returnsToStart) this.#renderer.reserve(virtualizer.getTotalSize());
-    this.#returnsToStart = false;
-    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item) =>
-      heights.movesReader(item.index);
-    this.#position.attach(virtualizer);
-    signal.addEventListener("abort", virtualizer._didMount());
-    // Attaches to the scroller. Rendering waits until it has: with no window
-    // yet, a render would throw away the rows the server sent.
-    virtualizer._willUpdate();
-    this.#virtualizer = virtualizer;
-    this.#render();
-  }
-
-  // ---- Window --------------------------------------------------------------
-
-  /** Where to open, when that is not where the scroller is. */
-  #opening(): Pick<ListOptions, "initialOffset"> {
-    // So that the first render already mounts the last rows.
-    if (this.#opensAtEnd) return { initialOffset: (list) => this.#position.endOffset(list) };
-    return this.#returnsToStart ? { initialOffset: this.#position.scrollMargin } : {};
-  }
-
-  #options(): ListOptions {
-    const { keys } = this.#keys;
-    const estimate = this.#number("estimate", 88);
-    return {
-      count: keys.length,
-      // A new function each time: virtual-core rebuilds its layout by identity.
-      getItemKey: (index) => keys[index]!,
-      estimateSize: () => estimate,
-      overscan: OVERSCAN,
-      scrollMargin: this.#position.scrollMargin,
-      rangeExtractor: this.#rangeExtractor(),
-      ...this.#scroller.options,
-      ...this.#position.scrolling,
-      measureElement: (row, entry, virtualizer) => {
-        // With an entry, virtual-core's observer has seen a change, and there is no render
-        // that has taken in the scrolling first.
-        if (entry) this.#catchUp();
-        return this.#heights.measure(row, () =>
-          virtualizer.options.estimateSize(virtualizer.indexFromElement(row)),
-        );
-      },
-      onChange: () => this.#render(),
-      ...(this.#opensAtEnd && { anchorTo: "end" }),
-    };
-  }
-
-  /**
-   * Adds the pinned rows to the visible ones. A new function each time:
-   * virtual-core works the range out again by identity.
-   */
-  #rangeExtractor(): (range: Range) => number[] {
-    const pinned = [...this.#pins.staysMounted]
-      .map((key) => this.#keys.indexOf(key))
-      .filter((index) => index !== -1);
-    return (range) =>
-      [...new Set([...defaultRangeExtractor(range), ...pinned])].toSorted((a, b) => a - b);
-  }
-
   /** Takes over the server's rows. The caller renders. */
   #applyRefresh({ keys, version }: { keys: KeyList; version: string }): void {
-    this.#position.catchUp();
-    const previous = this.#keys;
-    this.#keys = keys;
-    this.#refresh.apply(keys, previous, version);
-    this.#staleList.refreshed();
-    // A morph of the host has removed it.
-    this.#turnOffScrollAnchoring();
-    if (!this.#virtualizer) return;
-    this.#virtualizer.setOptions(this.#options());
-    this.#renderer.reserve(this.#virtualizer.getTotalSize());
+    this.#window.changeKeys(() => {
+      const previous = this.#keys;
+      this.#keys = keys;
+      this.#refresh.apply(keys, previous, version);
+      this.#staleList.refreshed();
+      // A morph of the host has removed it.
+      this.#turnOffScrollAnchoring();
+    });
     this.#position.approach();
-  }
-
-  /**
-   * Has virtual-core know of scrolling whose event is still to come, or its next correction
-   * would undo it. Renders later: virtual-core is in the middle of measuring.
-   */
-  #catchUp(): void {
-    if (this.#rendering) return;
-    this.#renderAgain = false;
-    this.#rendering = true;
-    try {
-      this.#position.catchUp();
-    } finally {
-      this.#rendering = false;
-    }
-    if (this.#renderAgain) queueMicrotask(() => this.#render());
-  }
-
-  /** Brings the DOM in line with the window. Safe to call at any time. */
-  #render(): void {
-    const virtualizer = this.#virtualizer;
-    // Hidden, there is no window to work out, so the rows stay as they are.
-    if (!virtualizer || this.#position.isHidden) {
-      this.#position.settleHopeless();
-      return;
-    }
-    // Measuring and scrolling report changes while a render is under way.
-    this.#renderAgain = true;
-    if (this.#rendering) return;
-    this.#rendering = true;
-    try {
-      while (this.#renderAgain) {
-        this.#renderAgain = false;
-        const rows = this.#renderWindow(virtualizer);
-        if (this.#renderAgain) continue;
-        this.#pages.want(virtualizer.getVirtualItems().map((item) => item.index));
-        this.#position.afterRender(virtualizer, rows);
-        this.#pins.afterRender(rows);
-      }
-    } finally {
-      this.#rendering = false;
-    }
-  }
-
-  #renderWindow(virtualizer: ListVirtualizer): ReadonlyMap<string, HTMLElement> {
-    this.#position.beforeRender(virtualizer);
-    // Before a row can be evicted.
-    if (this.#pins.update()) {
-      virtualizer.setOptions({ ...virtualizer.options, rangeExtractor: this.#rangeExtractor() });
-    }
-    const scrollMargin = this.#position.scrollMargin;
-    // Not for noise in the fractions, as each change rebuilds the layout.
-    if (Math.abs(scrollMargin - virtualizer.options.scrollMargin) > 0.5) {
-      virtualizer.setOptions({ ...virtualizer.options, scrollMargin });
-    }
-    const items = virtualizer.getVirtualItems();
-    const { rows, removed } = this.#renderer.render(
-      items,
-      virtualizer.getTotalSize(),
-      virtualizer.options.scrollMargin,
-      (key) => this.#pages.get(key),
-      (key) => this.#pins.staysAsIs(key),
-    );
-    this.#pages.evicted(removed);
-    this.#warnOfMargins(rows);
-    this.#heights.rendered(items, virtualizer.options.scrollMargin);
-
-    this.#position.beforeMeasure();
-    virtualizer.measureElement(null);
-    for (const row of rows.values()) {
-      if (this.#renderer.isPlaceholder(row)) continue;
-      if (this.#heights.isMeasuredBy(() => virtualizer.measureElement(row), row)) continue;
-      // While scrolling, that leaves the height for later. In normal flow it counts
-      // already, and a place corrected against the DOM would be corrected again.
-      const height = this.#heights.measure(row, () =>
-        virtualizer.options.estimateSize(virtualizer.indexFromElement(row)),
-      );
-      virtualizer.resizeItem(virtualizer.indexFromElement(row), height);
-    }
-    virtualizer._willUpdate();
-    return rows;
   }
 }

@@ -1,21 +1,4 @@
-import {
-  elementScroll,
-  observeElementOffset,
-  observeElementRect,
-  observeWindowOffset,
-  observeWindowRect,
-  type Virtualizer,
-  type VirtualizerOptions,
-  windowScroll,
-} from "@tanstack/virtual-core";
-
 type ScrollTarget = HTMLElement | Window;
-
-/** virtual-core's window on a list, whichever scroller that is in. */
-export type ListVirtualizer = Virtualizer<ScrollTarget, HTMLElement, string>;
-
-/** Options of a {@link ListVirtualizer}. */
-export type ListOptions = VirtualizerOptions<ScrollTarget, HTMLElement, string>;
 
 /** Someone who is bringing a scroller to a place, over several renders. */
 interface Seeker {
@@ -119,26 +102,8 @@ export class Scroller {
     if (this.#element) observer.observe(this.#element);
   }
 
-  /** The options with which virtual-core works this scroller. */
-  get options(): Pick<
-    ListOptions,
-    "getScrollElement" | "scrollToFn" | "observeElementRect" | "observeElementOffset"
-  > {
-    const options = this.#element
-      ? {
-          scrollToFn: elementScroll,
-          observeElementRect,
-          observeElementOffset,
-        }
-      : {
-          scrollToFn: windowScroll,
-          observeElementRect: observeWindowRect,
-          observeElementOffset: observeWindowOffset,
-        };
-    // Each is typed for one kind of scroller, the virtualizer for either.
-    return { getScrollElement: () => this.target, ...options } as Pick<
-      ListOptions,
-      "getScrollElement" | keyof typeof options
-    >;
+  /** Whether this scroller is the browser window. */
+  get isWindow(): boolean {
+    return this.#element === null;
   }
 }

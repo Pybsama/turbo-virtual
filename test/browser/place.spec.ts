@@ -267,6 +267,22 @@ test("the place is tracked while scrolling inside the mounted range", async ({ p
   expect(Math.abs(recorded!.offset - 42)).toBeLessThanOrEqual(1);
 });
 
+test("the place is tracked on 1px scrolls", async ({ page }) => {
+  const { list } = await openList(page);
+  await goTo(page, "row-264", 30);
+  const before = await list.evaluate((host: TurboVirtualListElement) => host.place);
+  const after = await list.evaluate(async (host: TurboVirtualListElement) => {
+    const scrolled = new Promise((resolve) => {
+      host.addEventListener("scroll", resolve, { once: true });
+    });
+    host.scrollTop += 1;
+    await scrolled;
+    return host.place;
+  });
+  expect(after?.key).toBe("row-264");
+  expect(after!.offset).toBeCloseTo(before!.offset + 1, 0);
+});
+
 for (const by of ["another reveal", "the wheel"] as const) {
   test(`a superseded reveal resolves null: ${by}`, async ({ page }) => {
     const { admin, heldRequests, list } = await openList(page);

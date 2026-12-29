@@ -1,0 +1,450 @@
+import {
+  defaultRangeExtractor,
+  elementScroll,
+  observeElementOffset,
+  observeElementRect,
+  observeWindowOffset,
+  observeWindowRect,
+  type Range,
+  Virtualizer,
+  type VirtualizerOptions,
+  windowScroll,
+} from "@tanstack/virtual-core";
+import type { KeyList } from "./key-list.ts";
+import type { RenderItem } from "./renderer.ts";
+import type { RevealAlign } from "./reveal.ts";
+import { RowHeights } from "./row-height.ts";
+import type { Scroller } from "./scroller.ts";
+
+const OVERSCAN = 5;
+
+type ScrollTarget = Scroller["target"];
+type ListVirtualizer = Virtualizer<ScrollTarget, HTMLElement, string>;
+type ListOptions = VirtualizerOptions<ScrollTarget, HTMLElement, string>;
+
+/** What {@link RowWindowDelegate.mount} left in the list. */
+export interface MountOutput {
+  /** Every mounted row by key, placeholders included. */
+  rows: ReadonlyMap<string, HTMLElement>;
+  /**
+   * True while a place is being restored: mounting rows can clamp the scroll
+   * offset or move focus, which must not count as the reader taking over.
+   */
+  holdPlace?: boolean;
+}
+
+/** What {@link RowWindow} reports to {@link RowWindowDelegate.onScroll}. */
+export interface ScrollNotice {
+  /** Whether the scroller moved by more than 1 px since it was last settled. */
+  moved: boolean;
+  /** Whether this came from a browser scroll event or a catch-up ahead of a change. */
+  source: "event" | "catchUp";
+}
+
+/** How {@link RowWindow} coordinates each render pass with the rest of the element. */
+export interface RowWindowDelegate {
+  /** Mounts `items` into the list and returns the mounted rows. */
+  mount(items: readonly RenderItem[], totalSize: number, scrollMargin: number): MountOutput;
+  /** Called once a render pass converges without triggering another pass. */
+  settled(items: readonly RenderItem[], rows: ReadonlyMap<string, HTMLElement>): void;
+  /** Re-reads pins before eviction; returns whether the pinned set changed. */
+  updatePins(): boolean;
+  /** Keys of rows that must stay mounted (pure read; must not mutate pin state). */
+  pinnedKeys(): ReadonlySet<string>;
+  /** Called on browser scroll events and catch-ups. */
+  onScroll(notice: ScrollNotice): void;
+  /** Called when render is skipped because the window is not open or is hidden. */
+  onHidden(): void;
+}
+
+/** What {@link RowWindow} needs to manage the virtualized window of a list. */
+export interface RowWindowOptions {
+  scroller: Scroller;
+  list: HTMLElement;
+  keys: () => KeyList;
+  estimate: () => number;
+  /** Whether the list opens, and is held, at its end. */
+  opensAtEnd: () => boolean;
+  /** Whether to open at the start of the list instead of where the scroller is. */
+  returnsToStart: () => boolean;
+  /** Clears the returns-to-start flag once {@link RowWindow.open} has used it. */
+  consumeReturnsToStart: () => void;
+  /** Reserves at least `totalSize` px of list height so scrolling is not clamped. */
+  reserve: (totalSize: number) => void;
+  isPlaceholder: (row: Element) => boolean;
+  /** Ends all observation and internal virtual-core subscriptions. */
+  signal: AbortSignal;
+  delegate: RowWindowDelegate;
+}
+
+/**
+ * The virtualized window of rows near the viewport: sole owner of `@tanstack/virtual-core`,
+ * row-height measurement, scroll bookkeeping, and the re-entrant render loop.
+ */
+export class RowWindow {
+  readonly #options: RowWindowOptions;
+  readonly #scroller: Scroller;
+  readonly #list: HTMLElement;
+  #state: { virtualizer: ListVirtualizer; heights: RowHeights; ready: boolean } | null = null;
+  #rendering = false;
+  #renderAgain = false;
+  /** Where the scroller was when we last scrolled, rendered, or noticed a scroll. */
+  #settledAt = 0;
+  /** Whether virtual-core has scrolled while hidden, which a scroller ignores. */
+  #scrollOwed = false;
+  /** Tells virtual-core where the scroller is, ahead of the scroll event. */
+  #reportOffset: () => void = () => {};
+
+  constructor(options: RowWindowOptions) {
+    this.#options = options;
+    this.#scroller = options.scroller;
+    this.#list = options.list;
+  }
+
+  /** Whether the virtualizer has opened and attached to the scroller. */
+  get isOpen(): boolean {
+    return this.#state?.ready ?? false;
+  }
+
+  /** Whether there is no window to work out, as the scroller has no height. */
+  get isHidden(): boolean {
+    // Shown again, virtual-core has no window either until it hears of it.
+    return this.#scroller.height === 0 || this.#state?.virtualizer.scrollRect?.height === 0;
+  }
+
+  /** Whether someone else has scrolled since this was last settled. */
+  get hasMoved(): boolean {
+    return Math.abs(this.#scroller.offset - this.#settledAt) > 1;
+  }
+
+  /**
+   * The scrollMargin currently applied to the layout (no forced layout read while open;
+   * falls back to the live margin before open).
+   */
+  get scrollMargin(): number {
+    return this.#state?.virtualizer.options.scrollMargin ?? this.#liveScrollMargin;
+  }
+
+  /**
+   * The scroll offset at which the last row meets the bottom of the viewport.
+   * virtual-core's own end is the scroller's, and reads as left once rows are added.
+   */
+  get endOffset(): number {
+    const total = this.#state?.virtualizer.getTotalSize() ?? 0;
+    const end = this.#liveScrollMargin + total;
+    return Math.max(0, end - this.#scroller.height);
+  }
+
+  /** Attaches the virtualizer to the scroller and renders. Call only while visible. */
+  open(): void {
+    if (this.#state || this.#options.signal.aborted) return;
+    const { signal } = this.#options;
+    const heights = new RowHeights(() => this.#scroller.offset - this.#liveScrollMargin);
+    const virtualizer: ListVirtualizer = new Virtualizer({
+      ...this.#virtualizerOptions(heights),
+      ...this.#opening(),
+    });
+    if (this.#options.returnsToStart()) this.#options.reserve(virtualizer.getTotalSize());
+    this.#options.consumeReturnsToStart();
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item) =>
+      heights.movesReader(item.index);
+
+    // Registered before virtual-core attaches to the scroller: when its own listener
+    // renders, it has to be known whether the reader has left the end.
+    this.#scroller.target.addEventListener(
+      "scroll",
+      () => {
+        if (this.isHidden) return;
+        this.#noticeScroll("event");
+      },
+      { passive: true, signal },
+    );
+
+    const unmount = virtualizer._didMount();
+    const state = { virtualizer, heights, ready: false };
+    signal.addEventListener("abort", () => {
+      unmount();
+      this.#state = null;
+    });
+    // Assigned before `_willUpdate()` so `isHidden`, `scrollMargin`, and `endOffset`
+    // see the virtualizer while it attaches; `ready` still gates `render()` until
+    // after `_willUpdate()` so a render cannot throw away the server's rows.
+    this.#state = state;
+    virtualizer._willUpdate();
+    state.ready = true;
+    this.render();
+  }
+
+  /**
+   * Takes in scrolling whose event may be still to come. Call before the list changes:
+   * the end of the list is then no longer where the reader left it.
+   */
+  catchUp(): void {
+    if (!this.#state || this.isHidden) return;
+    if (this.#noticeScroll("catchUp")) this.#reportOffset();
+  }
+
+  /**
+   * Catches up on pending scrolling, runs `apply` to swap keys/state (even while
+   * closed or hidden), then rebuilds virtual-core options and reserves the new height.
+   */
+  changeKeys(apply: () => void): void {
+    this.catchUp();
+    apply();
+    if (!this.#state) return;
+    const { virtualizer, heights } = this.#state;
+    virtualizer.setOptions(this.#virtualizerOptions(heights));
+    this.#options.reserve(virtualizer.getTotalSize());
+  }
+
+  /** Brings the DOM in line with the window. Safe to call re-entrantly at any time. */
+  render(): void {
+    const state = this.#state;
+    // Hidden, there is no window to work out, so the rows stay as they are.
+    if (!state || !state.ready || this.isHidden) {
+      this.#options.delegate.onHidden();
+      return;
+    }
+    // Measuring and scrolling report changes while a render is under way.
+    this.#renderAgain = true;
+    if (this.#rendering) return;
+    this.#rendering = true;
+    try {
+      while (this.#renderAgain) {
+        this.#renderAgain = false;
+        const { items, rows } = this.#renderPass(state.virtualizer, state.heights);
+        if (this.#renderAgain) continue;
+        // Before `settled`: our own scrolls inside `settled` update `#settledAt`
+        // again, while anything else that scrolls stays visible as movement.
+        // `items` still matches virtual-core's range because any resize or offset
+        // change that alters it sets `#renderAgain` and loops instead of settling.
+        this.#settledAt = this.#scroller.offset;
+        this.#options.delegate.settled(items, rows);
+      }
+    } finally {
+      this.#rendering = false;
+    }
+  }
+
+  scrollToOffset(offset: number): void {
+    this.#state?.virtualizer.scrollToOffset(offset);
+  }
+
+  scrollBy(delta: number): void {
+    this.#state?.virtualizer.scrollBy(delta);
+  }
+
+  scrollToIndex(index: number, align: RevealAlign): void {
+    this.#state?.virtualizer.scrollToIndex(index, { align });
+  }
+
+  /** Scrolls to where virtual-core has a place. Answers whether the scroll offset changed. */
+  scrollToPlace(index: number, offset: number): boolean {
+    const virtualizer = this.#state?.virtualizer;
+    if (!virtualizer) return false;
+    const before = this.#scroller.offset;
+    const [start] = virtualizer.getOffsetForIndex(index, "start") ?? [];
+    if (start !== undefined) virtualizer.scrollToOffset(start + offset);
+    return this.#scroller.offset !== before;
+  }
+
+  /** Reports the scroller's current offset to virtual-core ahead of the scroll event. */
+  syncOffset(): void {
+    if (!this.#state || this.isHidden) return;
+    this.#reportOffset();
+  }
+
+  /** Cancels any in-progress programmatic scroll. */
+  cancelScroll(): void {
+    this.#state?.virtualizer.cancelScroll();
+  }
+
+  /**
+   * Syncs offset if virtual-core is drifting from the scroller by more than 1 px,
+   * then cancels any in-progress programmatic scroll.
+   */
+  finishScroll(): void {
+    const virtualizer = this.#state?.virtualizer;
+    if (!virtualizer) return;
+    // virtual-core would go on for some frames, and undo what scrolls ahead of it in one.
+    // Not before it knows where the scroller is, or a correction would undo our own scroll.
+    if (!this.isHidden && Math.abs((virtualizer.scrollOffset ?? 0) - this.#scroller.offset) > 1) {
+      this.#reportOffset();
+    }
+    virtualizer.cancelScroll();
+  }
+
+  get #liveScrollMargin(): number {
+    return this.#scroller.offsetOf(this.#list);
+  }
+
+  #noticeScroll(source: ScrollNotice["source"]): boolean {
+    const moved = this.hasMoved;
+    if (moved) this.#settledAt = this.#scroller.offset;
+    this.#options.delegate.onScroll({ moved, source });
+    return moved;
+  }
+
+  /** Where to open, when that is not where the scroller is. */
+  #opening(): Pick<ListOptions, "initialOffset"> {
+    // So that the first render already mounts the last rows.
+    if (this.#options.opensAtEnd()) {
+      return {
+        initialOffset: (list) => {
+          const end = this.#liveScrollMargin + list.getTotalSize();
+          return Math.max(0, end - this.#scroller.height);
+        },
+      };
+    }
+    return this.#options.returnsToStart() ? { initialOffset: this.#liveScrollMargin } : {};
+  }
+
+  #scrollerOptions(): Pick<
+    ListOptions,
+    "getScrollElement" | "scrollToFn" | "observeElementRect" | "observeElementOffset"
+  > {
+    const base = this.#scroller.isWindow
+      ? {
+          scrollToFn: windowScroll,
+          observeElementRect: observeWindowRect,
+          observeElementOffset: observeWindowOffset,
+        }
+      : {
+          scrollToFn: elementScroll,
+          observeElementRect,
+          observeElementOffset,
+        };
+    // Each is typed for one kind of scroller, the virtualizer for either.
+    const typed = { getScrollElement: () => this.#scroller.target, ...base } as Required<
+      Pick<
+        ListOptions,
+        "getScrollElement" | "scrollToFn" | "observeElementRect" | "observeElementOffset"
+      >
+    >;
+    return {
+      ...typed,
+      scrollToFn: (offset, options, virtualizer) => {
+        if (this.isHidden) {
+          this.#scrollOwed = true;
+          return;
+        }
+        // Not the scroller's `scroll-behavior`: positions on the way would read as
+        // the reader's.
+        typed.scrollToFn(offset, { ...options, behavior: "instant" }, virtualizer);
+        this.#scroller.noteListScroll();
+        this.#settledAt = this.#scroller.offset;
+      },
+      observeElementOffset: (virtualizer, report) => {
+        // Or its next correction, worked out from the old offset, would undo the scroll.
+        this.#reportOffset = () => report(this.#scroller.offset, true);
+        return typed.observeElementOffset(virtualizer, (offset, isScrolling) => {
+          // It also reads the offset some time after a scroll. A hidden scroller
+          // answers 0 then, and is back in place when shown without an event.
+          report(this.isHidden ? (virtualizer.scrollOffset ?? offset) : offset, isScrolling);
+        });
+      },
+    };
+  }
+
+  #virtualizerOptions(heights: RowHeights): ListOptions {
+    const { keys } = this.#options.keys();
+    const estimate = this.#options.estimate();
+    const opensAtEnd = this.#options.opensAtEnd();
+    return {
+      count: keys.length,
+      // A new function each time: virtual-core rebuilds its layout by identity.
+      getItemKey: (index) => keys[index]!,
+      estimateSize: () => estimate,
+      overscan: OVERSCAN,
+      scrollMargin: this.#liveScrollMargin,
+      rangeExtractor: this.#rangeExtractor(this.#options.delegate.pinnedKeys()),
+      ...this.#scrollerOptions(),
+      measureElement: (row, entry, virtualizer) => {
+        // With an entry, virtual-core's observer has seen a change, and there is no render
+        // that has taken in the scrolling first.
+        if (entry) this.#catchUpFromObserver();
+        return heights.measure(row, () =>
+          virtualizer.options.estimateSize(virtualizer.indexFromElement(row)),
+        );
+      },
+      onChange: () => this.render(),
+      ...(opensAtEnd && { anchorTo: "end" }),
+    };
+  }
+
+  /**
+   * Adds the pinned rows to the visible ones. A new function each time:
+   * virtual-core works the range out again by identity.
+   */
+  #rangeExtractor(pinnedKeys: ReadonlySet<string>): (range: Range) => number[] {
+    const keys = this.#options.keys();
+    const pinned = [...pinnedKeys].map((key) => keys.indexOf(key)).filter((index) => index !== -1);
+    return (range) =>
+      [...new Set([...defaultRangeExtractor(range), ...pinned])].toSorted((a, b) => a - b);
+  }
+
+  /**
+   * Has virtual-core know of scrolling whose event is still to come, or its next correction
+   * would undo it. Renders later: virtual-core is in the middle of measuring.
+   */
+  #catchUpFromObserver(): void {
+    if (this.#rendering) return;
+    this.#renderAgain = false;
+    this.#rendering = true;
+    try {
+      this.catchUp();
+    } finally {
+      this.#rendering = false;
+    }
+    if (this.#renderAgain) queueMicrotask(() => this.render());
+  }
+
+  #renderPass(
+    virtualizer: ListVirtualizer,
+    heights: RowHeights,
+  ): {
+    items: readonly RenderItem[];
+    rows: ReadonlyMap<string, HTMLElement>;
+  } {
+    this.catchUp();
+    if (this.#scrollOwed) {
+      this.#scrollOwed = false;
+      virtualizer.scrollToOffset(virtualizer.scrollOffset ?? 0);
+    }
+    // Before a row can be evicted.
+    if (this.#options.delegate.updatePins()) {
+      virtualizer.setOptions({
+        ...virtualizer.options,
+        rangeExtractor: this.#rangeExtractor(this.#options.delegate.pinnedKeys()),
+      });
+    }
+    const scrollMargin = this.#liveScrollMargin;
+    // Not for noise in the fractions, as each change rebuilds the layout.
+    if (Math.abs(scrollMargin - virtualizer.options.scrollMargin) > 0.5) {
+      virtualizer.setOptions({ ...virtualizer.options, scrollMargin });
+    }
+    const items = virtualizer.getVirtualItems();
+    const { rows, holdPlace } = this.#options.delegate.mount(
+      items,
+      virtualizer.getTotalSize(),
+      virtualizer.options.scrollMargin,
+    );
+    heights.rendered(items, virtualizer.options.scrollMargin);
+
+    // A row can scroll as it connects, before its height corrects the scroll offset.
+    if (!holdPlace && this.hasMoved) this.catchUp();
+    virtualizer.measureElement(null);
+    for (const row of rows.values()) {
+      if (this.#options.isPlaceholder(row)) continue;
+      if (heights.isMeasuredBy(() => virtualizer.measureElement(row), row)) continue;
+      // While scrolling, that leaves the height for later. In normal flow it counts
+      // already, and a place corrected against the DOM would be corrected again.
+      const height = heights.measure(row, () =>
+        virtualizer.options.estimateSize(virtualizer.indexFromElement(row)),
+      );
+      virtualizer.resizeItem(virtualizer.indexFromElement(row), height);
+    }
+    virtualizer._willUpdate();
+    return { items, rows };
+  }
+}
