@@ -1,4 +1,4 @@
-import { defineConfig, devices } from "@playwright/test";
+import { defineConfig, devices, type Project } from "@playwright/test";
 
 const origin = "http://localhost:4600";
 
@@ -19,11 +19,14 @@ export default defineConfig({
     ...browsers,
     // As on a scaled screen, where rows can start and end at fractions of a CSS pixel. Only for
     // tests of where rows are, which have the tag in their title.
-    ...browsers.map(({ name, use }) => ({
-      name: `${name}-1.5`,
-      grep: /@pixel-ratio/,
-      use: { ...use, deviceScaleFactor: 1.5 },
-    })),
+    ...browsers.map(
+      ({ name, use }) =>
+        ({
+          name: `${name}-1.5`,
+          grep: /@pixel-ratio/,
+          use: { ...use, deviceScaleFactor: 1.5 },
+        }) satisfies Project,
+    ),
   ],
   webServer: {
     command: "node test/fixtures/server.ts",
