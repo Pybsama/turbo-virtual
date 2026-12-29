@@ -646,6 +646,24 @@ test("a neighbor that gets focus is still updated by the refresh", async ({ page
   await expect(row("row-266").locator(".t")).toHaveText("cards row-266 rev 1");
 });
 
+test("a row revealed with focus during a refresh has its new content", async ({ page }) => {
+  const { admin, list, refresh, row } = await openList(page, { mode: "frame" });
+  await goTo(page, "row-264");
+  await admin("bump", { id: "row-266" });
+  await admin("hold");
+  await refresh();
+  await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
+  const revealed = list.evaluate(async (host: TurboVirtualListElement) => {
+    const row = await host.reveal("row-266", { focus: true });
+    return row?.id;
+  });
+  // A reveal waits for the new content before it focuses, so nothing old gets focus.
+  await admin("release");
+  expect(await revealed).toBe("row-266");
+  await expect(row("row-266")).toBeFocused();
+  await expect(row("row-266").locator(".t")).toHaveText("cards row-266 rev 1");
+});
+
 test("focus that a neighbor hands back is not given to a control in it", async ({ page }) => {
   const { admin, refresh, row } = await openList(page, { mode: "frame" });
   await goTo(page, "row-264");
