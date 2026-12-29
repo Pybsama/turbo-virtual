@@ -61,6 +61,7 @@ export interface RowWindowDelegate {
 
 /** What {@link RowWindow} needs to manage the virtualized window of a list. */
 export interface RowWindowOptions {
+  host: HTMLElement;
   scroller: Scroller;
   list: HTMLElement;
   keys: () => KeyList;
@@ -78,13 +79,14 @@ export interface RowWindowOptions {
 
 /**
  * The virtualized window of rows near the viewport: sole owner of `@tanstack/virtual-core`,
- * row-height measurement, scroll bookkeeping, and the re-entrant render loop.
+ * row-height measurement, scroll bookkeeping, layout observation, and the re-entrant render loop.
  */
 export class RowWindow {
   readonly #options: RowWindowOptions;
   readonly #scroller: Scroller;
   readonly #list: HTMLElement;
   #state: { virtualizer: ListVirtualizer; heights: RowHeights; ready: boolean } | null = null;
+  #started = false;
   #rendering = false;
   #renderAgain = false;
   /** Where the scroller was when we last scrolled, rendered, or noticed a scroll. */
@@ -134,8 +136,54 @@ export class RowWindow {
     return Math.max(0, end - this.#scroller.height);
   }
 
-  /** Attaches the virtualizer to the scroller and renders. Call only while visible. */
-  open(): void {
+  /**
+   * Begins observing layout changes and opens the virtualizer immediately if visible.
+   * All observers and subscriptions disconnect when `options.signal` aborts.
+   */
+  start(): void {
+    if (this.#started || this.#options.signal.aborted) return;
+    this.#started = true;
+    const { host, signal } = this.#options;
+    this.#layoutChanged();
+    if (signal.aborted) return;
+
+    const sizes = new ResizeObserver(() => this.#layoutChanged());
+    const observeSizes = () => {
+      sizes.disconnect();
+      this.#scroller.observeSize(sizes);
+      // Not the list itself, which every render resizes.
+      for (const child of host.children) if (child !== this.#list) sizes.observe(child);
+    };
+    // Observing again reports once, also when a child has only been removed.
+    const children = new MutationObserver(observeSizes);
+    children.observe(host, { childList: true });
+    observeSizes();
+    signal.addEventListener("abort", () => {
+      sizes.disconnect();
+      children.disconnect();
+    });
+  }
+
+  /** For a list hidden so briefly that no observer of its size takes note. */
+  renderWhenShown(): void {
+    const { signal } = this.#options;
+    if (signal.aborted) return;
+    // Its first report comes as soon as there is a size.
+    const shown = new ResizeObserver(() => {
+      shown.disconnect();
+      this.#layoutChanged();
+    });
+    this.#scroller.observeSize(shown);
+    signal.addEventListener("abort", () => shown.disconnect());
+  }
+
+  #layoutChanged(): void {
+    if (this.#state) this.render();
+    // Without a height there is no window to work out, nor an offset to open at.
+    else if (!this.isHidden) this.#open();
+  }
+
+  #open(): void {
     if (this.#state || this.#options.signal.aborted) return;
     const { signal } = this.#options;
     const heights = new RowHeights(() => this.#scroller.offset - this.#liveScrollMargin);
