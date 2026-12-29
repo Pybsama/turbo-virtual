@@ -152,6 +152,54 @@ test("reveal with focus resolves where controls hide the methods of their form",
   expect(errors).toEqual([]);
 });
 
+test("reveal with focus settles before a listener reveals another row", async ({ page }) => {
+  const { list } = await openList(page);
+  const [first, second] = await list.evaluate(async (host: TurboVirtualListElement) => {
+    const bounded = (found: Promise<HTMLElement | null>) =>
+      Promise.race([
+        found.then((row) => row?.id ?? null),
+        new Promise<string>((resolve) => setTimeout(() => resolve("pending"), 5000)),
+      ]);
+    let another: Promise<HTMLElement | null> | undefined;
+    // Runs inside the call that focuses the row, so while the first reveal is being settled.
+    const revealAnother = ({ target }: FocusEvent) => {
+      if ((target as Element).id !== "row-900") return;
+      document.removeEventListener("focus", revealAnother, { capture: true });
+      another = host.reveal("row-500");
+    };
+    document.addEventListener("focus", revealAnother, { capture: true });
+    const first = await bounded(host.reveal("row-900", { focus: true }));
+    return [first, another ? await bounded(another) : "not revealed"];
+  });
+  expect(first).toBe("row-900");
+  expect(second).toBe("row-500");
+  await expectPlace(page, "row-500", 0);
+});
+
+test("reveal with focus resolves when focusing the row throws", async ({ page }) => {
+  const { list } = await openList(page);
+  await goTo(page, "row-900");
+  const [found, reported] = await list.evaluate(async (host: TurboVirtualListElement) => {
+    const failure = new Error("This row cannot be focused");
+    let reported = 0;
+    window.addEventListener("error", (event) => {
+      if (event.error !== failure) return;
+      reported++;
+      event.preventDefault();
+    });
+    document.getElementById("row-900")!.focus = () => {
+      throw failure;
+    };
+    const found = await Promise.race([
+      host.reveal("row-900", { focus: true }).then((row) => row?.id ?? null),
+      new Promise<string>((resolve) => setTimeout(() => resolve("pending"), 5000)),
+    ]);
+    return [found, reported] as const;
+  });
+  expect(found).toBe("row-900");
+  expect(reported).toBe(1);
+});
+
 for (const align of ["center", "end"] as const) {
   test(`reveal aligns the row to the ${align} of the viewport`, async ({ page }) => {
     const { list, row } = await openList(page, { kind: "thread" });
@@ -165,6 +213,37 @@ for (const align of ["center", "end"] as const) {
         return Math.abs(align === "center" ? above - below : below);
       })
       .toBeLessThanOrEqual(1);
+  });
+}
+
+for (const align of ["center", "end"] as const) {
+  test(`reveal aligns a row taller than the viewport to its ${align}`, async ({ page }) => {
+    const { list, row } = await openList(page, { kind: "thread" });
+    // Mounted, and at the top already: only the alignment is left to move it.
+    await goTo(page, "row-252");
+    await row("row-252").evaluate((element: HTMLElement) => {
+      element.style.minHeight = "800px";
+    });
+    await reveal(page, "row-252", { align });
+    const sides = async () => {
+      const viewport = (await list.boundingBox())!;
+      const box = (await row("row-252").boundingBox())!;
+      const above = box.y - viewport.y;
+      return {
+        above,
+        below: viewport.height - above - box.height,
+        spare: viewport.height - box.height,
+      };
+    };
+    await expect
+      .poll(async () => {
+        const { above, below } = await sides();
+        return Math.abs(align === "center" ? above - below : below);
+      })
+      .toBeLessThanOrEqual(1);
+    const { above, spare } = await sides();
+    expect(spare).toBeLessThan(0);
+    expect(above).toBeLessThan(-1);
   });
 }
 
