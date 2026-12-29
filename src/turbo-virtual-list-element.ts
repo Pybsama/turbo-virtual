@@ -262,6 +262,7 @@ export class TurboVirtualListElement extends HTMLElement {
       isHidden: () => this.#window.isHidden,
       isPlaceholder: (row) => renderer.isPlaceholder(row),
       isUnavailable: (key) => this.#pages.unavailable(key),
+      morphs: () => renderer.morphs,
       onChange: () => this.#window.render(),
     });
     this.#httpSource = src;

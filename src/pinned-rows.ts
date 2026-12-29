@@ -1,4 +1,4 @@
-import { captureFocus, type FocusRecord, focusRow, restoreFocus, rowOf } from "./focus.ts";
+import { captureFocus, type FocusRecord, focusRow, isField, restoreFocus, rowOf } from "./focus.ts";
 import { keyOf } from "./renderer.ts";
 
 /** What {@link PinnedRows} needs to know of the list. */
@@ -8,6 +8,8 @@ export interface PinnedRowsOptions {
   isPlaceholder: (row: Element) => boolean;
   /** Whether a row's content cannot be had: then focus is given up for it. */
   isUnavailable: (key: string) => boolean;
+  /** Whether an update keeps the elements inside a row. */
+  morphs: () => boolean;
   /** Called when the list has to be rendered again. */
   onChange: () => void;
 }
@@ -19,9 +21,12 @@ export interface PendingFocus {
   record: FocusRecord;
 }
 
+// What an application puts on a row that is to be left as it is.
+const PINNED = "data-turbo-virtual-pin";
+
 /**
  * The rows of a list that have to stay mounted, and those that have to stay as they are.
- * The only one to put focus on a row, so that it knows which rows it pinned itself.
+ * The only one to put focus on a row.
  */
 export class PinnedRows {
   selector: string;
@@ -47,9 +52,21 @@ export class PinnedRows {
     return this.#keys;
   }
 
-  /** Whether a row's content must be left alone. So far, for every row that stays mounted. */
+  /**
+   * Whether a row's content must be left alone, as of now: a row the application pinned,
+   * one that is held, and one whose update would replace what has focus. Focus alone
+   * keeps a row mounted, and no more: what a reader enters is kept by the update itself.
+   */
   staysAsIs(key: string): boolean {
-    return this.#keys.has(key);
+    if (key === this.#held) return true;
+    // A real row has its key as id.
+    const row = this.#list.querySelector(`:scope > #${CSS.escape(key)}`);
+    if (!row) return false;
+    if (row.hasAttribute(PINNED)) return true;
+    if (this.#options.morphs()) return false;
+    // Its children are replaced: what has focus among them, or what is typed into the row.
+    const active = document.activeElement;
+    return active === row ? isField(row) : row.contains(active);
   }
 
   /** Works the pinned rows out from the DOM. Answers whether they have changed. */

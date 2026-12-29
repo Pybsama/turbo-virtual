@@ -141,6 +141,48 @@ test("without Turbo, a mounted row takes its new content", async ({ page }) => {
   await expectPlace(page, "row-900", 0);
 });
 
+test("without Turbo, a row that has focus takes its new content", async ({ page }) => {
+  const fixture = await openWithoutTurbo(page);
+  await goTo(page, "row-900");
+  await fixture.row("row-900").focus();
+  await fixture.admin("bump", { id: "row-900" });
+  await fixture.list.evaluate((host: TurboVirtualListElement) => host.invalidate("row-900"));
+  await expect(fixture.row("row-900").locator(".t")).toHaveText("cards row-900 rev 1");
+  await expect(fixture.row("row-900")).toBeFocused();
+});
+
+test("without Turbo, a row with focus on a control inside stays as it is", async ({ page }) => {
+  const fixture = await openWithoutTurbo(page);
+  await goTo(page, "row-900");
+  const input = fixture.row("row-900").locator("input");
+  await input.focus();
+  await page.keyboard.type("draft");
+  await input.evaluate((element) => Object.assign(element, { original: true }));
+  await fixture.admin("bump", { id: "row-900" });
+  await fixture.admin("bump", { id: "row-901" });
+  await fixture.list.evaluate((host: TurboVirtualListElement) => host.invalidate());
+  await expect(fixture.row("row-901").locator(".t")).toHaveText("cards row-901 rev 1");
+  await expect(fixture.row("row-900").locator(".t")).toHaveText("cards row-900 rev 0");
+  await expect(input).toHaveValue("draft");
+  expect(await input.evaluate((element) => "original" in element)).toBe(true);
+});
+
+test("without Turbo, a row that is itself being edited stays as it is", async ({ page }) => {
+  const fixture = await openWithoutTurbo(page);
+  await goTo(page, "row-900");
+  const row = fixture.row("row-900");
+  await row.evaluate((element) => element.setAttribute("contenteditable", ""));
+  await row.focus();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("draft");
+  await fixture.admin("bump", { id: "row-900" });
+  await fixture.admin("bump", { id: "row-901" });
+  await fixture.list.evaluate((host: TurboVirtualListElement) => host.invalidate());
+  await expect(fixture.row("row-901").locator(".t")).toHaveText("cards row-901 rev 1");
+  await expect(row).toHaveText("draft");
+  await expect(row).toBeFocused();
+});
+
 test("without Turbo, a stale list says so until a script sets the new keys", async ({ page }) => {
   const fixture = await openWithoutTurbo(page);
   const reasons = await staleReasons(page);

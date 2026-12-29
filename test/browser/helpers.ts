@@ -173,10 +173,14 @@ export interface Markup {
   listId?: boolean | string;
   /** Id of a row, and an attribute that the server gives its button. */
   button?: [key: string, attribute: string];
+  /** Id of a row, and the text that the server gives its button in place of `Menu`. */
+  buttonText?: [key: string, text: string];
   /** A parameter to add to the `src` of the list, which makes it another list. */
   srcParameter?: string;
   /** Whether rows can take focus, and not only the input and the button in each. Default true. */
   focusableRows?: boolean;
+  /** Id of a row, and the HTML that the server gives it in place of its input. */
+  field?: [key: string, html: string];
   /** Id of a row that the server has in a second list, `#other`, which comes after the first. */
   moved?: string;
 }
@@ -193,6 +197,20 @@ export async function serveMarkup(page: Page, markup: Markup): Promise<void> {
       if (markup.button) {
         const [key, attribute] = markup.button;
         body = body.replace(new RegExp(`<li id="${key}"[^]*?<button `), `$&${attribute} `);
+      }
+      if (markup.buttonText) {
+        const [key, text] = markup.buttonText;
+        body = body.replace(
+          new RegExp(`(<li id="${key}"[^]*?<button [^>]*>)Menu`),
+          (_, before: string) => before + text,
+        );
+      }
+      if (markup.field) {
+        const [key, html] = markup.field;
+        body = body.replace(
+          new RegExp(`(<li id="${key}"[^]*?)<input aria-label="note">`),
+          (_, before: string) => before + html,
+        );
       }
       if (markup.srcParameter) {
         body = body.replace('src="/rows?', `src="/rows?${markup.srcParameter}=1&amp;`);
