@@ -6,7 +6,8 @@ export type { LoadErrorDetail, StaleDetail };
 export { HttpPageSource } from "./http-page-source.ts";
 export type { Page, PageRequest, PageRow, PageSource } from "./page-loader.ts";
 export type { Place } from "./place.ts";
-export type { RevealAlign, RevealOptions } from "./reveal.ts";
+export type { RevealOptions } from "./reader-position.ts";
+export type { RevealAlign } from "./row-window.ts";
 
 declare global {
   interface HTMLElementTagNameMap {

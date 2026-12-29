@@ -12,7 +12,6 @@ import {
 } from "@tanstack/virtual-core";
 import type { KeyList } from "./key-list.ts";
 import type { RenderItem } from "./renderer.ts";
-import type { RevealAlign } from "./reveal.ts";
 import { RowHeights } from "./row-height.ts";
 import type { Scroller } from "./scroller.ts";
 
@@ -34,6 +33,9 @@ export interface MountOutput {
    */
   holdPlace?: boolean;
 }
+
+/** Where in the viewport to put a revealed row. */
+export type RevealAlign = "start" | "center" | "end";
 
 /** What {@link RowWindow} reports to {@link RowWindowDelegate.onScroll}. */
 export interface ScrollNotice {

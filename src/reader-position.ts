@@ -1,10 +1,27 @@
 import { type Place, readPlace, TOLERANCE } from "./place.ts";
-import { Reveal, type RevealOptions } from "./reveal.ts";
-import type { RowWindow, ScrollNotice } from "./row-window.ts";
+import type { RevealAlign, RowWindow, ScrollNotice } from "./row-window.ts";
 import type { Scroller } from "./scroller.ts";
 
 /** What the reader does to scroll, or to act on what is in view. */
 const TAKEOVERS = ["wheel", "touchstart", "pointerdown", "keydown"];
+
+/** Configuration of a reveal. */
+export interface RevealOptions {
+  /** Default `start`. */
+  align?: RevealAlign;
+  /** Whether to focus the row once it is there, or the first element in it that takes focus. */
+  focus?: boolean;
+}
+
+/** One call to reveal a row, until its promise is settled. */
+interface Reveal {
+  key: string;
+  align: RevealAlign;
+  /** Whether to focus the row once it is there. */
+  focus: boolean;
+  /** Call once, with null when the row will not be shown. */
+  resolve: (row: HTMLElement | null) => void;
+}
 
 /** What {@link ReaderPosition} needs to know of the list. */
 export interface ReaderPositionOptions {
@@ -130,11 +147,15 @@ export class ReaderPosition {
     // Or scrolling from before this call would read as the reader taking over.
     this.#window.catchUp();
     this.release();
-    this.#reveal = new Reveal(key, options, this.#options.focusRow);
+    const { align = "start", focus = false } = options;
+    // The executor runs at once, so the reveal is under way from here on.
+    const revealed = new Promise<HTMLElement | null>((resolve) => {
+      this.#reveal = { key, align, focus, resolve };
+    });
     this.#revealedAt = performance.now();
     this.#pending = { key, offset: 0 };
     this.#scroller.startSeeking(this);
-    return this.#reveal.promise;
+    return revealed;
   }
 
   /** Stops scrolling to a place: the reader or something newer goes first. */
@@ -145,7 +166,7 @@ export class ReaderPosition {
     this.#scroller.stopSeeking(this);
     this.#revealedAt = 0;
     this.#reveal = null;
-    reveal?.settle(null);
+    if (reveal) this.#settle(reveal, null);
   }
 
   /** Ends a reveal that nothing can come of any more. Also for a hidden list, which is not rendered. */
@@ -234,7 +255,7 @@ export class ReaderPosition {
       return;
     }
     const scroller = this.#scroller;
-    if (this.#reveal) pending.offset = this.#reveal.offset(row, scroller.height);
+    if (this.#reveal) pending.offset = this.#revealOffset(this.#reveal.align, row);
     // A reveal of a row that is not confirmed goes on, as a refresh can still move it.
     const loading = isLoading() || (this.#reveal !== null && !isConfirmed(pending.key));
     const delta = this.#correction(rows, loading);
@@ -268,9 +289,30 @@ export class ReaderPosition {
     if (row && !isPlaceholder(row) && isConfirmed(reveal.key)) {
       this.#reveal = null;
       this.#window.finishScroll();
-      reveal.settle(row);
+      this.#settle(reveal, row);
     } else {
       this.settleHopeless();
     }
+  }
+
+  /** Px that `row` has to sit above the top of the viewport, for a reveal aligned so. */
+  #revealOffset(align: RevealAlign, row: HTMLElement): number {
+    if (align === "start") return 0;
+    const spare = this.#scroller.height - row.getBoundingClientRect().height;
+    if (align === "end") return -spare;
+    // Fails to compile when there is another alignment to tell apart.
+    align satisfies "center";
+    return -spare / 2;
+  }
+
+  /** Ends a reveal that is no longer under way, with null when the row will not be shown. */
+  #settle(reveal: Reveal, row: HTMLElement | null): void {
+    try {
+      if (row && reveal.focus) this.#options.focusRow(row);
+    } catch (error) {
+      // The row is there all the same, and the caller waits for it.
+      reportError(error);
+    }
+    reveal.resolve(row);
   }
 }
