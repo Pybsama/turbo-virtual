@@ -642,6 +642,7 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#warnOfMargins(rows);
     this.#heights.rendered(items, virtualizer.options.scrollMargin);
 
+    this.#position.beforeMeasure();
     virtualizer.measureElement(null);
     for (const row of rows.values()) {
       if (this.#renderer.isPlaceholder(row)) continue;

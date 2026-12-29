@@ -859,6 +859,35 @@ test("the first row in view stays when a row at the edge grows after a reveal", 
   else await expectPlace(page, "row-275", -0.375);
 });
 
+test("a scroll from a row connecting during a render survives a height correction", async ({
+  page,
+}) => {
+  const { list } = await openList(page, { tags: ["div", "scroll-row"], pageSize: 64 });
+  await page.addStyleTag({ content: "scroll-row { display: block; height: 88px }" });
+  await goTo(page, "row-280", 30);
+  const scrolled = await list.evaluate((host: TurboVirtualListElement) => {
+    let armed = false;
+    customElements.define(
+      "scroll-row",
+      class extends HTMLElement {
+        connectedCallback() {
+          if (!armed) return;
+          armed = false;
+          host.scrollTop += 20;
+          document.getElementById("row-279")!.style.height = "188px";
+        }
+      },
+    );
+    // Scroll by one row so the render mounts another row from the same page.
+    armed = true;
+    host.scrollTop += 88;
+    host.retry();
+    return !armed;
+  });
+  expect(scrolled).toBe(true);
+  await expectPlace(page, "row-281", 50);
+});
+
 test("a render before the scroll event does not undo the scrolling", async ({ page }) => {
   const { row } = await openList(page);
   await goTo(page, "row-264", 30);
