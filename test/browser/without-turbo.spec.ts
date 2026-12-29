@@ -165,6 +165,9 @@ test("without Turbo, a row with focus on a control inside stays as it is", async
   await expect(fixture.row("row-900").locator(".t")).toHaveText("cards row-900 rev 0");
   await expect(input).toHaveValue("draft");
   expect(await input.evaluate((element) => "original" in element)).toBe(true);
+  // Once focus has left the row, nothing in it is lost by the update.
+  await fixture.row("row-901").focus();
+  await expect(fixture.row("row-900").locator(".t")).toHaveText("cards row-900 rev 1");
 });
 
 test("without Turbo, a row that is itself being edited stays as it is", async ({ page }) => {
